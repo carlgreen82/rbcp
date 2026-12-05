@@ -36,6 +36,13 @@ pub struct XferOpts {
     pub follow_links: bool,
     /// Bytes per second, 0 = unlimited. Enforced by the sending side.
     pub rate_limit: u64,
+    /// fsync partial files before recording progress (crash-safe resume).
+    #[serde(default = "default_true")]
+    pub sync: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

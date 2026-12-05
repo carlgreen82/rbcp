@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="640" viewBox="0 0 960 640" role="img">
+<style>
+  .bg { fill: #ffffff; }
+  text { font-family: Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #0f172a; }
+  .title { font-size: 20px; font-weight: 700; }
+  .sub { font-size: 13px; fill: #475569; }
+  .h { font-size: 14px; font-weight: 600; }
+  .b { font-size: 12.5px; }
+  .s { font-size: 11.5px; fill: #475569; }
+  .lbl { font-size: 12px; font-weight: 600; }
+  .m { font-family: 'DejaVu Sans Mono', SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
+  .ms { font-family: 'DejaVu Sans Mono', SFMono-Regular, Menlo, Consolas, monospace; font-size: 10.5px; fill: #334155; }
+  .num { font-size: 11px; font-weight: 700; fill: #ffffff; }
+</style>
+<defs>
+<marker id="a-client" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3b82f6"/></marker>
+<marker id="a-server" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#10b981"/></marker>
+<marker id="a-sec" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#d97706"/></marker>
+<marker id="a-data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7c3aed"/></marker>
+<marker id="a-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#64748b"/></marker>
+<marker id="a-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#dc2626"/></marker>
+</defs>
+<rect class="bg" x="0" y="0" width="960" height="640"/>
+<text x="24" y="36" class="title" text-anchor="start">Parallel transfer engine</text>
+<text x="24" y="58" class="sub" text-anchor="start">Blocks are independent jobs. Any block can travel on any stream and arrive in any order.</text>
+<rect x="20" y="76" width="300" height="470" rx="14" fill="#fbfdff" stroke="#3b82f6" stroke-width="1.5"/>
+<text x="170" y="100" class="h" text-anchor="middle" style="fill:#1e3a8a">Sender</text>
+<rect x="36" y="112" width="268" height="92" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="50" y="134" class="h" text-anchor="start" style="fill:#0f172a">Work queue</text>
+<text x="50.0" y="153" class="b" text-anchor="start">jobs = (file id, block) from the Plan</text>
+<text x="50.0" y="170" class="b" text-anchor="start">mutex cursor: plan → range → block</text>
+<text x="50.0" y="187" class="b" text-anchor="start">files in manifest order</text>
+<rect x="640" y="76" width="300" height="470" rx="14" fill="#f7fdfa" stroke="#10b981" stroke-width="1.5"/>
+<text x="790" y="100" class="h" text-anchor="middle" style="fill:#064e3b">Receiver</text>
+<rect x="36" y="236" width="268" height="76" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="50" y="258" class="h" text-anchor="start" style="fill:#0f172a">worker 1</text>
+<text x="50.0" y="276" class="b" text-anchor="start">pread(block × size) · rate limit</text>
+<text x="50.0" y="292" class="b" text-anchor="start">seal frame · send on stream 1</text>
+<rect x="656" y="236" width="268" height="76" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="670" y="258" class="h" text-anchor="start" style="fill:#0f172a">worker 1</text>
+<text x="670.0" y="276" class="b" text-anchor="start">open frame · check id/offset/length</text>
+<text x="670.0" y="292" class="b" text-anchor="start">pwrite at offset · set bit</text>
+<line x1="304" y1="274" x2="656" y2="274" stroke="#7c3aed" stroke-width="1.6" marker-end="url(#a-data)"/>
+<rect x="400" y="260" width="34" height="28" rx="5" fill="#3b82f6"/>
+<text x="417" y="279" class="lbl" text-anchor="middle" style="fill:#ffffff">B9</text>
+<rect x="510" y="260" width="34" height="28" rx="5" fill="#3b82f6"/>
+<text x="527" y="279" class="lbl" text-anchor="middle" style="fill:#ffffff">B6</text>
+<rect x="36" y="336" width="268" height="76" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="50" y="358" class="h" text-anchor="start" style="fill:#0f172a">worker 2</text>
+<text x="50.0" y="376" class="b" text-anchor="start">pread(block × size) · rate limit</text>
+<text x="50.0" y="392" class="b" text-anchor="start">seal frame · send on stream 2</text>
+<rect x="656" y="336" width="268" height="76" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="670" y="358" class="h" text-anchor="start" style="fill:#0f172a">worker 2</text>
+<text x="670.0" y="376" class="b" text-anchor="start">open frame · check id/offset/length</text>
+<text x="670.0" y="392" class="b" text-anchor="start">pwrite at offset · set bit</text>
+<line x1="304" y1="374" x2="656" y2="374" stroke="#7c3aed" stroke-width="1.6" marker-end="url(#a-data)"/>
+<rect x="400" y="360" width="34" height="28" rx="5" fill="#8b5cf6"/>
+<text x="417" y="379" class="lbl" text-anchor="middle" style="fill:#ffffff">B10</text>
+<rect x="510" y="360" width="34" height="28" rx="5" fill="#8b5cf6"/>
+<text x="527" y="379" class="lbl" text-anchor="middle" style="fill:#ffffff">B4</text>
+<rect x="36" y="456" width="268" height="76" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="50" y="478" class="h" text-anchor="start" style="fill:#0f172a">worker N</text>
+<text x="50.0" y="496" class="b" text-anchor="start">pread(block × size) · rate limit</text>
+<text x="50.0" y="512" class="b" text-anchor="start">seal frame · send on stream N</text>
+<rect x="656" y="456" width="268" height="76" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="670" y="478" class="h" text-anchor="start" style="fill:#0f172a">worker N</text>
+<text x="670.0" y="496" class="b" text-anchor="start">open frame · check id/offset/length</text>
+<text x="670.0" y="512" class="b" text-anchor="start">pwrite at offset · set bit</text>
+<line x1="304" y1="494" x2="656" y2="494" stroke="#7c3aed" stroke-width="1.6" marker-end="url(#a-data)"/>
+<rect x="400" y="480" width="34" height="28" rx="5" fill="#f59e0b"/>
+<text x="417" y="499" class="lbl" text-anchor="middle" style="fill:#ffffff">B11</text>
+<rect x="510" y="480" width="34" height="28" rx="5" fill="#f59e0b"/>
+<text x="527" y="499" class="lbl" text-anchor="middle" style="fill:#ffffff">B8</text>
+<text x="480" y="432" class="h" text-anchor="middle">⋮</text>
+<text x="170" y="432" class="h" text-anchor="middle">⋮</text>
+<text x="790" y="432" class="h" text-anchor="middle">⋮</text>
+<line x1="170" y1="204" x2="170" y2="236" stroke="#64748b" stroke-width="1.2" marker-end="url(#a-gray)"/>
+<text x="180" y="224" class="s" text-anchor="start">each free worker takes the next job</text>
+<rect x="656" y="112" width="268" height="92" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="670" y="134" class="h" text-anchor="start" style="fill:#0f172a">Shared per-file state</text>
+<text x="670.0" y="153" class="b" text-anchor="start">name.rbcp-part: positional writes,</text>
+<text x="670.0" y="170" class="b" text-anchor="start">no locking between workers</text>
+<text x="670.0" y="187" class="b" text-anchor="start">bitmap + remaining-blocks counter</text>
+<text x="24" y="570" class="m" text-anchor="start">big.bin.rbcp-part</text>
+<rect x="180" y="552" width="42" height="28" rx="4" fill="#3b82f6" opacity="0.85"/>
+<text x="201" y="571" class="lbl" text-anchor="middle" style="fill:#ffffff">B0</text>
+<rect x="226" y="552" width="42" height="28" rx="4" fill="#8b5cf6" opacity="0.85"/>
+<text x="247" y="571" class="lbl" text-anchor="middle" style="fill:#ffffff">B1</text>
+<rect x="272" y="552" width="42" height="28" rx="4" fill="#f59e0b" opacity="0.85"/>
+<text x="293" y="571" class="lbl" text-anchor="middle" style="fill:#ffffff">B2</text>
+<rect x="318" y="552" width="42" height="28" rx="4" fill="#3b82f6" opacity="0.85"/>
+<text x="339" y="571" class="lbl" text-anchor="middle" style="fill:#ffffff">B3</text>
+<rect x="364" y="552" width="42" height="28" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<text x="385" y="571" class="ms" text-anchor="middle">B4</text>
+<rect x="410" y="552" width="42" height="28" rx="4" fill="#f59e0b" opacity="0.85"/>
+<text x="431" y="571" class="lbl" text-anchor="middle" style="fill:#ffffff">B5</text>
+<rect x="456" y="552" width="42" height="28" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<text x="477" y="571" class="ms" text-anchor="middle">B6</text>
+<rect x="502" y="552" width="42" height="28" rx="4" fill="#8b5cf6" opacity="0.85"/>
+<text x="523" y="571" class="lbl" text-anchor="middle" style="fill:#ffffff">B7</text>
+<rect x="548" y="552" width="42" height="28" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<text x="569" y="571" class="ms" text-anchor="middle">B8</text>
+<rect x="594" y="552" width="42" height="28" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<text x="615" y="571" class="ms" text-anchor="middle">B9</text>
+<rect x="640" y="552" width="42" height="28" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<text x="661" y="571" class="ms" text-anchor="middle">B10</text>
+<rect x="686" y="552" width="42" height="28" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<text x="707" y="571" class="ms" text-anchor="middle">B11</text>
+<text x="740" y="564" class="s" text-anchor="start">preallocated to full size; filled</text>
+<text x="740" y="579" class="s" text-anchor="start">out of order: B5, B7 landed before B4</text>
+<text x="24.0" y="610" class="b" text-anchor="start">remaining = 0  →  finalize: close · set mtime (+ mode with -p) · rename to big.bin · delete big.bin.rbcp-state</text>
+<text x="24.0" y="628" class="b" text-anchor="start">meanwhile, at most once a second: checkpoint finished blocks to big.bin.rbcp-state (so -a can resume)</text>
+</svg>

@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="500" viewBox="0 0 960 500" role="img">
+<style>
+  .bg { fill: #ffffff; }
+  text { font-family: Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #0f172a; }
+  .title { font-size: 20px; font-weight: 700; }
+  .sub { font-size: 13px; fill: #475569; }
+  .h { font-size: 14px; font-weight: 600; }
+  .b { font-size: 12.5px; }
+  .s { font-size: 11.5px; fill: #475569; }
+  .lbl { font-size: 12px; font-weight: 600; }
+  .m { font-family: 'DejaVu Sans Mono', SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
+  .ms { font-family: 'DejaVu Sans Mono', SFMono-Regular, Menlo, Consolas, monospace; font-size: 10.5px; fill: #334155; }
+  .num { font-size: 11px; font-weight: 700; fill: #ffffff; }
+</style>
+<defs>
+<marker id="a-client" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3b82f6"/></marker>
+<marker id="a-server" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#10b981"/></marker>
+<marker id="a-sec" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#d97706"/></marker>
+<marker id="a-data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7c3aed"/></marker>
+<marker id="a-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#64748b"/></marker>
+<marker id="a-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#dc2626"/></marker>
+</defs>
+<rect class="bg" x="0" y="0" width="960" height="500"/>
+<text x="24" y="36" class="title" text-anchor="start">Where files land</text>
+<text x="24" y="58" class="sub" text-anchor="start">rbcp follows cp -r rules. The receiver decides once per transfer, before writing anything.</text>
+<polygon points="210,125.0 390.0,210 210,295.0 30.0,210" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.5"/>
+<text x="210" y="198" class="b" text-anchor="middle" style="fill:#78350f">Is DEST an existing directory,</text>
+<text x="210" y="214" class="b" text-anchor="middle" style="fill:#78350f">or written with a trailing / ,</text>
+<text x="210" y="230" class="b" text-anchor="middle" style="fill:#78350f">or are there several sources?</text>
+<line x1="390" y1="210" x2="450" y2="150" stroke="#10b981" stroke-width="1.8" marker-end="url(#a-server)"/>
+<text x="400" y="168" class="lbl" text-anchor="start" style="fill:#064e3b">yes</text>
+<line x1="390" y1="210" x2="450" y2="290" stroke="#3b82f6" stroke-width="1.8" marker-end="url(#a-client)"/>
+<text x="400" y="270" class="lbl" text-anchor="start" style="fill:#1e3a8a">no</text>
+<rect x="450" y="104" width="220" height="92" rx="10" fill="#ecfdf5" stroke="#10b981" stroke-width="1.5"/>
+<text x="464" y="126" class="h" text-anchor="start" style="fill:#064e3b">Copy INTO dest</text>
+<text x="464.0" y="145" class="b" text-anchor="start">DEST/&lt;source name&gt;/…</text>
+<text x="464.0" y="162" class="b" text-anchor="start">(DEST is created if</text>
+<text x="464.0" y="179" class="b" text-anchor="start">needed)</text>
+<rect x="450" y="244" width="220" height="92" rx="10" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5"/>
+<text x="464" y="266" class="h" text-anchor="start" style="fill:#1e3a8a">Rename</text>
+<text x="464.0" y="285" class="b" text-anchor="start">the single source</text>
+<text x="464.0" y="302" class="b" text-anchor="start">becomes DEST itself</text>
+<text x="700" y="100" class="h" text-anchor="start">Examples</text>
+<rect x="700" y="124" width="240" height="44" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<text x="712" y="142" class="ms" text-anchor="start">rbcp -r photos  h:/backup</text>
+<text x="712" y="159" class="ms" text-anchor="start" style="fill:#064e3b">→ /backup/photos/…</text>
+<text x="930" y="142" class="s" text-anchor="end">(exists)</text>
+<rect x="700" y="176" width="240" height="44" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<text x="712" y="194" class="ms" text-anchor="start">rbcp -r photos  h:/new</text>
+<text x="712" y="211" class="ms" text-anchor="start" style="fill:#064e3b">→ /new/…</text>
+<text x="930" y="194" class="s" text-anchor="end">(missing)</text>
+<rect x="700" y="228" width="240" height="44" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<text x="712" y="246" class="ms" text-anchor="start">rbcp a.iso  h:/tmp/</text>
+<text x="712" y="263" class="ms" text-anchor="start" style="fill:#064e3b">→ /tmp/a.iso</text>
+<rect x="700" y="280" width="240" height="44" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<text x="712" y="298" class="ms" text-anchor="start">rbcp a.iso  h:/tmp/b.iso</text>
+<text x="712" y="315" class="ms" text-anchor="start" style="fill:#064e3b">→ /tmp/b.iso</text>
+<rect x="700" y="332" width="240" height="44" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<text x="712" y="350" class="ms" text-anchor="start">rbcp a  b  h:/x</text>
+<text x="712" y="367" class="ms" text-anchor="start" style="fill:#064e3b">→ /x/a, /x/b</text>
+<text x="930" y="350" class="s" text-anchor="end">(missing)</text>
+<rect x="24" y="396" width="912" height="82" rx="10" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.5"/>
+<text x="38" y="418" class="h" text-anchor="start" style="fill:#78350f">Safety: paths from the other side are checked before use</text>
+<text x="38.0" y="437" class="b" text-anchor="start">Manifest paths must be relative, with no '..', no empty parts, and no '\' (or ':' on Windows), so a malicious peer can't</text>
+<text x="38.0" y="454" class="b" text-anchor="start">write outside DEST. A server started with --root also confines the client's own paths to that directory.</text>
+</svg>

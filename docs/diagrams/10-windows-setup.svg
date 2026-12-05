@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="600" viewBox="0 0 960 600" role="img">
+<style>
+  .bg { fill: #ffffff; }
+  text { font-family: Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #0f172a; }
+  .title { font-size: 20px; font-weight: 700; }
+  .sub { font-size: 13px; fill: #475569; }
+  .h { font-size: 14px; font-weight: 600; }
+  .b { font-size: 12.5px; }
+  .s { font-size: 11.5px; fill: #475569; }
+  .lbl { font-size: 12px; font-weight: 600; }
+  .m { font-family: 'DejaVu Sans Mono', SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
+  .ms { font-family: 'DejaVu Sans Mono', SFMono-Regular, Menlo, Consolas, monospace; font-size: 10.5px; fill: #334155; }
+  .num { font-size: 11px; font-weight: 700; fill: #ffffff; }
+</style>
+<defs>
+<marker id="a-client" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3b82f6"/></marker>
+<marker id="a-server" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#10b981"/></marker>
+<marker id="a-sec" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#d97706"/></marker>
+<marker id="a-data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7c3aed"/></marker>
+<marker id="a-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#64748b"/></marker>
+<marker id="a-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#dc2626"/></marker>
+</defs>
+<rect class="bg" x="0" y="0" width="960" height="600"/>
+<text x="24" y="36" class="title" text-anchor="start">Windows setup at a glance</text>
+<text x="24" y="58" class="sub" text-anchor="start">What each Windows machine needs, depending on whether it starts transfers or receives them.</text>
+<rect x="20" y="80" width="420" height="400" rx="14" fill="#f8fbff" stroke="#3b82f6" stroke-width="2"/>
+<text x="230" y="106" class="h" text-anchor="middle" style="fill:#1e3a8a">This PC starts the transfer</text>
+<text x="230" y="124" class="s" text-anchor="middle">(runs  rbcp …  in PowerShell)</text>
+<rect x="40" y="140" width="380" height="70" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="54" y="162" class="h" text-anchor="start" style="fill:#0f172a">1  rbcp.exe on the PATH</text>
+<text x="54.0" y="181" class="b" text-anchor="start">e.g. C:\Program Files\rbcp, added to the system PATH</text>
+<text x="54.0" y="198" class="b" text-anchor="start">check:  where.exe rbcp</text>
+<rect x="40" y="222" width="380" height="70" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="54" y="244" class="h" text-anchor="start" style="fill:#0f172a">2  OpenSSH Client</text>
+<text x="54.0" y="263" class="b" text-anchor="start">Add-WindowsCapability … OpenSSH.Client</text>
+<text x="54.0" y="280" class="b" text-anchor="start">check:  ssh -V   (System32\OpenSSH on the PATH)</text>
+<rect x="40" y="304" width="380" height="70" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="54" y="326" class="h" text-anchor="start" style="fill:#0f172a">3  ssh works on its own</text>
+<text x="54.0" y="345" class="b" text-anchor="start">ssh user@server   (accept the host key once)</text>
+<text x="54.0" y="362" class="b" text-anchor="start">then:  rbcp file user@server:/data/</text>
+<rect x="40" y="386" width="380" height="78" rx="10" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+<text x="54" y="408" class="h" text-anchor="start" style="fill:#0f172a">To build it yourself (optional)</text>
+<text x="54.0" y="427" class="b" text-anchor="start">VS Build Tools (C++ workload) + Rust (rustup)</text>
+<text x="54.0" y="444" class="b" text-anchor="start">cargo build --release  →  target\release\rbcp.exe</text>
+<rect x="520" y="80" width="420" height="400" rx="14" fill="#f7fdfa" stroke="#10b981" stroke-width="2"/>
+<text x="730" y="106" class="h" text-anchor="middle" style="fill:#064e3b">This PC receives (SSH-mode remote)</text>
+<text x="730" y="124" class="s" text-anchor="middle">(another machine runs  rbcp … thispc:C:/data/)</text>
+<rect x="540" y="140" width="380" height="70" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="554" y="162" class="h" text-anchor="start" style="fill:#0f172a">1  rbcp.exe on the SYSTEM PATH</text>
+<text x="554.0" y="181" class="b" text-anchor="start">sshd sessions only see the system PATH</text>
+<text x="554.0" y="198" class="b" text-anchor="start">after changing it:  Restart-Service sshd</text>
+<rect x="540" y="222" width="380" height="70" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="554" y="244" class="h" text-anchor="start" style="fill:#0f172a">2  OpenSSH Server running</text>
+<text x="554.0" y="263" class="b" text-anchor="start">Add-WindowsCapability … OpenSSH.Server</text>
+<text x="554.0" y="280" class="b" text-anchor="start">Start-Service sshd  (+ StartupType Automatic)</text>
+<rect x="540" y="304" width="380" height="70" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="554" y="326" class="h" text-anchor="start" style="fill:#0f172a">3  Firewall allows rbcp.exe in</text>
+<text x="554.0" y="345" class="b" text-anchor="start">New-NetFirewallRule -Program …\rbcp.exe</text>
+<text x="554.0" y="362" class="b" text-anchor="start">covers TCP and UDP (QUIC); port 22 is opened by sshd</text>
+<rect x="540" y="386" width="380" height="78" rx="10" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+<text x="554" y="408" class="h" text-anchor="start" style="fill:#0f172a">Standalone server instead of SSH</text>
+<text x="554.0" y="427" class="b" text-anchor="start">rbcp serve --listen 0.0.0.0:5000 -k key --root D:\in</text>
+<text x="554.0" y="444" class="b" text-anchor="start">needs only steps 1 and 3 (no sshd)</text>
+<circle cx="480" cy="236" r="10" fill="#d97706"/>
+<text x="480" y="240" class="num" text-anchor="middle">1</text>
+<line x1="420" y1="257" x2="540" y2="257" stroke="#d97706" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#a-sec)"/>
+<text x="480" y="278" class="s" text-anchor="middle">SSH, port 22</text>
+<circle cx="480" cy="314" r="10" fill="#7c3aed"/>
+<text x="480" y="318" class="num" text-anchor="middle">2</text>
+<line x1="420" y1="332" x2="540" y2="332" stroke="#7c3aed" stroke-width="1.5" marker-end="url(#a-data)"/>
+<line x1="420" y1="344" x2="540" y2="344" stroke="#7c3aed" stroke-width="1.5" marker-end="url(#a-data)"/>
+<line x1="420" y1="356" x2="540" y2="356" stroke="#7c3aed" stroke-width="1.5" marker-end="url(#a-data)"/>
+<text x="480" y="378" class="s" text-anchor="middle">data streams</text>
+<text x="480" y="394" class="s" text-anchor="middle">TCP / UDP</text>
+<rect x="20" y="500" width="920" height="82" rx="10" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.5"/>
+<text x="34" y="522" class="h" text-anchor="start" style="fill:#78350f">The PATH pitfall we hit</text>
+<text x="34.0" y="541" class="b" text-anchor="start">If OpenSSH is installed but  ssh  is "not recognized", the folder C:\Windows\System32\OpenSSH is missing from the system PATH</text>
+<text x="34.0" y="558" class="b" text-anchor="start">(or present only in a form Windows doesn't expand). Add it to the system PATH, open a new window, and check  ssh -V  again.</text>
+</svg>

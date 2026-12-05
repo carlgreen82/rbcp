@@ -307,6 +307,7 @@ struct RecvFile {
     last_flush: Mutex<Instant>,
     block_size: u64,
     preserve: bool,
+    sync: bool,
 }
 
 fn sidecar(p: &Path, suffix: &str) -> PathBuf {
@@ -363,12 +364,13 @@ impl RecvFile {
         };
         *lf = Instant::now();
         let snap = self.bitmap.lock().unwrap().clone();
-        if let Some(f) = self.file.read().unwrap().as_ref() {
-            if f.sync_data().is_err() {
-                return;
+        match self.file.read().unwrap().as_ref() {
+            None => return, // already finalized
+            Some(f) => {
+                if self.sync && f.sync_data().is_err() {
+                    return;
+                }
             }
-        } else {
-            return; // already finalized
         }
         self.write_state(&snap);
     }
@@ -429,6 +431,7 @@ fn prepare_file(entry: Entry, final_path: PathBuf, opts: &XferOpts) -> Result<Pr
         last_flush: Mutex::new(Instant::now()),
         block_size: opts.block_size,
         preserve: opts.preserve,
+        sync: opts.sync,
         entry,
     };
     let previous = if opts.resume { rf.load_state() } else { None };

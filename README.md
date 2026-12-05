@@ -18,6 +18,10 @@ Windows (one binary, no runtime dependencies) and adds what BBCP lacks:
 | Bandwidth limit | ✔ (`-x`) | ✔ (`-x`) |
 | UDP transport for lossy / long-distance links | ✘ | ✔ QUIC with BBR (`-t quic`) |
 
+For a detailed explanation of how rbcp works, with diagrams, see the
+**[technical guide](docs/rbcp-guide.md)**. Windows users: see its
+**[installation section](docs/rbcp-guide.md#3-installing-on-windows)**.
+
 ## Build
 
 You need a recent stable Rust toolchain (from <https://rustup.rs>) and a C
@@ -31,6 +35,28 @@ cargo build --release
 # TCP-only build in pure Rust (no C compiler, smaller binary, no QUIC):
 cargo build --release --no-default-features
 ```
+
+### Building on Windows
+
+**Step 1.** Install the **Visual Studio Build Tools** with the *Desktop development with
+C++* workload. The Rust installer offers to do this for you, or run:
+`winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"`
+
+**Step 2.** Install Rust: `winget install Rustlang.Rustup` (or rustup-init.exe from
+<https://rustup.rs>), then open a new terminal.
+
+**Step 3.** Build and test in the project folder:
+```powershell
+cargo build --release          # → target\release\rbcp.exe
+cargo test --release
+.\tests\e2e.ps1                # end-to-end tests
+```
+
+If scripts are blocked, run
+`powershell -ExecutionPolicy Bypass -File .\tests\e2e.ps1` instead.
+
+NASM and CMake are not needed on x64 Windows. Windows on ARM also needs
+LLVM's clang-cl (`winget install LLVM.LLVM`).
 
 Put the binary on your `PATH` **on both machines**. The remote side is the same
 binary, started by `rbcp serve`. The included GitHub Actions workflow
@@ -75,6 +101,7 @@ Main options (the letters match BBCP where there is a BBCP equivalent):
 | `-a, --resume` | skip finished files, continue partial ones |
 | `-e, --verify` | BLAKE3 checksum of each file on disk at both ends |
 | `-p, --preserve` | keep permission bits (mtimes are always kept) |
+| `--no-sync` | skip the once-a-second fsync of partial files (resume still survives kills and network failures, but not power loss) |
 | `-L, --follow-links` | follow symlinks (they are skipped by default) |
 | `-x, --limit RATE` | bandwidth cap in bytes/s, e.g. `100M` |
 | `-S, --ssh CMD` | ssh command and options (env `RBCP_SSH`) |
@@ -208,6 +235,7 @@ How QUIC works in rbcp:
 
 ```sh
 cargo test                # unit tests (path sanitising, parsing)
+./tests/e2e.ps1           # Windows (PowerShell) end-to-end tests
 ./tests/e2e.sh            # end-to-end over TCP and QUIC: local, direct
                           # push/pull, wrong key, root escape, SSH push/pull
                           # (stand-in ssh), interrupt + resume, and QUIC

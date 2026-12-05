@@ -103,6 +103,12 @@ struct CopyArgs {
     #[arg(short = 'p', long)]
     preserve: bool,
 
+    /// Don't fsync partial files at checkpoints. Faster on some storage;
+    /// resume stays correct after a kill or network failure, but not after
+    /// an OS crash or power loss (use -e to catch that).
+    #[arg(long = "no-sync")]
+    no_sync: bool,
+
     /// Follow symbolic links (by default they are skipped).
     #[arg(short = 'L', long = "follow-links")]
     follow_links: bool,
@@ -501,9 +507,18 @@ fn start_ssh_server(a: &CopyArgs, userhost: &str, key: &crypto::Key) -> Result<S
     }
     let Some(port) = port else {
         let status = child.wait()?;
-        bail!(
-            "remote rbcp did not start (ssh exited with {status}). Is rbcp installed on the remote host and on its PATH? Use -T to give its location."
-        );
+        match status.code() {
+            // ssh itself failed: bad host name, refused connection, auth failure…
+            Some(255) => bail!(
+                "could not connect to {userhost} over ssh (see the ssh message above). Check the host name, and that `ssh {userhost}` works on its own."
+            ),
+            Some(127) => bail!(
+                "rbcp was not found on {userhost}. Install it there, or give its full path with -T (e.g. -T ~/.cargo/bin/rbcp)."
+            ),
+            _ => bail!(
+                "remote rbcp did not start (ssh exited with {status}). Is rbcp installed on {userhost} and on its PATH? Use -T to give its location."
+            ),
+        }
     };
     // Keep draining stdout so the remote never blocks on a full pipe.
     std::thread::spawn(move || {
@@ -531,6 +546,7 @@ fn cmd_copy(a: CopyArgs) -> Result<()> {
         preserve: a.preserve,
         follow_links: a.follow_links,
         rate_limit: a.limit.unwrap_or(0),
+        sync: !a.no_sync,
     };
     let ui = transfer::Ui { progress: !a.quiet, verbose: a.verbose };
     let started = Instant::now();

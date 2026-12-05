@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="700" viewBox="0 0 960 700" role="img">
+<style>
+  .bg { fill: #ffffff; }
+  text { font-family: Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #0f172a; }
+  .title { font-size: 20px; font-weight: 700; }
+  .sub { font-size: 13px; fill: #475569; }
+  .h { font-size: 14px; font-weight: 600; }
+  .b { font-size: 12.5px; }
+  .s { font-size: 11.5px; fill: #475569; }
+  .lbl { font-size: 12px; font-weight: 600; }
+  .m { font-family: 'DejaVu Sans Mono', SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
+  .ms { font-family: 'DejaVu Sans Mono', SFMono-Regular, Menlo, Consolas, monospace; font-size: 10.5px; fill: #334155; }
+  .num { font-size: 11px; font-weight: 700; fill: #ffffff; }
+</style>
+<defs>
+<marker id="a-client" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3b82f6"/></marker>
+<marker id="a-server" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#10b981"/></marker>
+<marker id="a-sec" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#d97706"/></marker>
+<marker id="a-data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7c3aed"/></marker>
+<marker id="a-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#64748b"/></marker>
+<marker id="a-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#dc2626"/></marker>
+</defs>
+<rect class="bg" x="0" y="0" width="960" height="700"/>
+<text x="24" y="36" class="title" text-anchor="start">Security model</text>
+<text x="24" y="58" class="sub" text-anchor="start">One 256-bit session key K. TCP: rbcp encrypts itself. QUIC: TLS 1.3 encrypts, and K proves who is on the other end.</text>
+<rect x="20" y="76" width="920" height="62" rx="10" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.5"/>
+<text x="34" y="98" class="h" text-anchor="start" style="fill:#78350f">Session key K  (256-bit, random)</text>
+<text x="34.0" y="117" class="b" text-anchor="start">SSH mode: the client makes a fresh K for every transfer and sends it over SSH stdin.   Direct mode: a pre-shared key file (rbcp keygen) or RBCP_KEY.</text>
+<rect x="20" y="152" width="450" height="530" rx="14" fill="#fbfdff" stroke="#3b82f6" stroke-width="1.5"/>
+<text x="245" y="178" class="h" text-anchor="middle" style="fill:#1e3a8a">TCP: rbcp's own encryption layer</text>
+<rect x="490" y="152" width="450" height="530" rx="14" fill="#fdfcff" stroke="#8b5cf6" stroke-width="1.5"/>
+<text x="715" y="178" class="h" text-anchor="middle" style="fill:#4c1d95">QUIC: TLS 1.3 + channel binding</text>
+<rect x="36" y="194" width="418" height="78" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="50" y="216" class="h" text-anchor="start" style="fill:#0f172a">1  Salt exchange</text>
+<text x="50.0" y="235" class="b" text-anchor="start">each side sends "RBCP/v1\n" + 32 random bytes</text>
+<text x="50.0" y="252" class="b" text-anchor="start">(fresh for every connection, from the OS RNG)</text>
+<line x1="245" y1="272" x2="245" y2="288" stroke="#64748b" stroke-width="1.8" marker-end="url(#a-gray)"/>
+<rect x="36" y="288" width="418" height="110" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="50" y="310" class="h" text-anchor="start" style="fill:#0f172a">2  Per-direction keys (keyed BLAKE3)</text>
+<text x="50" y="330" class="ms" text-anchor="start">k_i→r = BLAKE3(key = K, "…initiator-&gt;responder"</text>
+<text x="149" y="347" class="ms" text-anchor="start">‖ salt_i ‖ salt_r)</text>
+<text x="50" y="364" class="ms" text-anchor="start">k_r→i = BLAKE3(key = K, "…responder-&gt;initiator" ‖ …)</text>
+<line x1="245" y1="398" x2="245" y2="414" stroke="#64748b" stroke-width="1.8" marker-end="url(#a-gray)"/>
+<rect x="36" y="414" width="418" height="96" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="50" y="436" class="h" text-anchor="start" style="fill:#0f172a">3  Every frame sealed: ChaCha20-Poly1305</text>
+<text x="50.0" y="455" class="b" text-anchor="start">nonce = 0x00000000 ‖ frame counter (u64, per direction)</text>
+<text x="50.0" y="472" class="b" text-anchor="start">16-byte tag authenticates every block and message</text>
+<text x="50.0" y="489" class="b" text-anchor="start">frames limited to 64 KiB until the peer is authenticated</text>
+<rect x="36" y="526" width="418" height="140" rx="10" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5"/>
+<text x="50" y="548" class="h" text-anchor="start" style="fill:#1e3a8a">What this gives you</text>
+<text x="50.0" y="567" class="b" text-anchor="start">✔  wrong key → the first frame fails; the connection is dropped</text>
+<text x="50.0" y="584" class="b" text-anchor="start">✔  fresh salts on both sides → recorded traffic can't be replayed</text>
+<text x="50.0" y="601" class="b" text-anchor="start">✔  counters → reordering or dropping a frame is detected</text>
+<text x="50.0" y="618" class="b" text-anchor="start">✔  separate keys per direction and per connection</text>
+<text x="50.0" y="635" class="b" text-anchor="start">✔  key never sent on the data network</text>
+<rect x="506" y="194" width="418" height="96" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="520" y="216" class="h" text-anchor="start" style="fill:#0f172a">1  TLS 1.3 handshake  (quinn + rustls / aws-lc)</text>
+<text x="520.0" y="235" class="b" text-anchor="start">ALPN rbcp/1 · hybrid post-quantum X25519 + ML-KEM</text>
+<text x="520.0" y="252" class="b" text-anchor="start">server certificate: throwaway self-signed, NOT checked</text>
+<text x="520.0" y="269" class="b" text-anchor="start">(no certificate authority; identity comes from K)</text>
+<line x1="715" y1="290" x2="715" y2="306" stroke="#64748b" stroke-width="1.8" marker-end="url(#a-gray)"/>
+<rect x="506" y="306" width="418" height="78" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="520" y="328" class="h" text-anchor="start" style="fill:#0f172a">2  Exporter secret E (32 bytes)</text>
+<text x="520.0" y="348" class="ms" text-anchor="start">E = TLS-Exporter("EXPORTER-rbcp-channel-binding-v1")</text>
+<text x="520.0" y="365" class="ms" text-anchor="start">identical at both ends of one TLS session</text>
+<line x1="715" y1="384" x2="715" y2="400" stroke="#64748b" stroke-width="1.8" marker-end="url(#a-gray)"/>
+<rect x="506" y="400" width="418" height="96" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="520" y="422" class="h" text-anchor="start" style="fill:#0f172a">3  Proof exchange (keyed BLAKE3 MAC)</text>
+<text x="520.0" y="442" class="ms" text-anchor="start">client → MAC_K("…client" ‖ E)</text>
+<text x="520.0" y="459" class="ms" text-anchor="start">server → MAC_K("…server" ‖ E)</text>
+<text x="520.0" y="476" class="ms" text-anchor="start">each side checks the other's (constant-time)</text>
+<rect x="506" y="512" width="418" height="154" rx="10" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.5"/>
+<text x="520" y="534" class="h" text-anchor="start" style="fill:#4c1d95">Why a man-in-the-middle fails</text>
+<rect x="516" y="560" width="80" height="26" rx="13.0" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<text x="556.0" y="577.0" class="s" text-anchor="middle" style="fill:#0f172a">client</text>
+<rect x="675" y="560" width="80" height="26" rx="13.0" fill="#fef2f2" stroke="#ef4444" stroke-width="1.2"/>
+<text x="715.0" y="577.0" class="s" text-anchor="middle" style="fill:#7f1d1d">attacker</text>
+<rect x="834" y="560" width="80" height="26" rx="13.0" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<text x="874.0" y="577.0" class="s" text-anchor="middle" style="fill:#0f172a">server</text>
+<line x1="598" y1="573" x2="673" y2="573" stroke="#dc2626" stroke-width="1.4" marker-end="url(#a-red)" marker-start="url(#a-red)"/>
+<line x1="757" y1="573" x2="832" y2="573" stroke="#dc2626" stroke-width="1.4" marker-end="url(#a-red)" marker-start="url(#a-red)"/>
+<text x="635" y="554" class="s" text-anchor="middle">TLS #1: E₁</text>
+<text x="794" y="554" class="s" text-anchor="middle">TLS #2: E₂</text>
+<text x="520.0" y="614" class="b" text-anchor="start">The attacker can end TLS on both sides, but E₁ ≠ E₂.</text>
+<text x="520.0" y="630" class="b" text-anchor="start">A proof made for E₁ fails on E₂, and without K it can't</text>
+<text x="520.0" y="646" class="b" text-anchor="start">make new ones, so both ends reject it.</text>
+</svg>
