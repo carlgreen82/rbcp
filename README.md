@@ -255,3 +255,7 @@ cargo test                # unit tests (path sanitising, parsing)
   frame format.
 * A failed run leaves `*.rbcp-part` / `*.rbcp-state` files so that `-a` can
   resume. Delete them if you don't plan to resume.
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
