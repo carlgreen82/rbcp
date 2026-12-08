@@ -1,4 +1,4 @@
-# RBCP — a modern BBCP in Rust
+# RBCP - a modern BBCP in Rust
 
 `rbcp` copies files between machines quickly by splitting each transfer across
 several parallel TCP streams, the same idea behind
