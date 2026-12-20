@@ -34,6 +34,7 @@ if rbcp -q -k key src/data/big.bin rbcp://127.0.0.1:5077/../x 2>/dev/null; then 
 
 rbcp -q -S fakessh -r -e src/data host:viassh/ && diff -r src/data remote/viassh/data && ok "ssh push"
 mkdir sshpull && rbcp -q -S fakessh -r -e host:viassh/data sshpull/ && diff -r src/data sshpull/data && ok "ssh pull"
+mkdir multi && rbcp -q -S fakessh -r -k key rbcp://127.0.0.1:5077/direct host:viassh/data multi/ && diff -r src/data multi/direct && diff -r src/data multi/data && ok "pull from two hosts into one folder"
 
 mkdir res
 timeout -s KILL 1 rbcp -q -x 40M src/data/big.bin res/ || true
@@ -49,6 +50,16 @@ mkdir qsshpull && rbcp -q -S fakessh -t quic -r -e host:qssh/data qsshpull/ && d
 mkdir qres
 timeout -s KILL 1.5 rbcp -q -t quic -x 40M src/data/big.bin qres/ || true
 rbcp -q -t quic -a -e src/data/big.bin qres/ && cmp src/data/big.bin qres/big.bin && ok "quic interrupt + resume"
+
+# ---- compression
+python3 -c "print('2026-12-05T10:00:00Z INFO [api] request completed in 12ms\n' * 400000, end='')" > src/data/app.log 2>/dev/null \
+  || for i in $(seq 1 200000); do echo "2026-12-05T10:00:00Z INFO [api] request completed in ${i}ms"; done > src/data/app.log
+rm -rf clocal && rbcp -q -c -r -e src/data clocal && diff -r src/data clocal && ok "compressed local copy (mixed data)"
+mkdir cpull && rbcp -q -t quic -c -r -e -k key rbcp://127.0.0.1:5077/qdirect cpull/ && diff -r remote/qdirect cpull/qdirect && ok "compressed quic pull"
+mkdir cres
+timeout -s KILL 1 rbcp -q -c -x 2M src/data/app.log cres/ || true
+rbcp -q -a -c -e src/data/app.log cres/ && cmp src/data/app.log cres/app.log && ok "compressed interrupt + resume"
+rbcp -c src/data/app.log clog.out 2>&1 | grep -q "compressed [0-9.]*:1" && ok "compression ratio reported"
 
 if command -v python3 >/dev/null; then
   rbcp serve --listen 127.0.0.1:5080 -k key --transport quic 2>/dev/null &

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Install: sudo cp org.rbcp.rbcpd.plist /Library/LaunchDaemons/ &&
+     sudo launchctl bootstrap system /Library/LaunchDaemons/org.rbcp.rbcpd.plist -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>org.rbcp.rbcpd</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/rbcpd</string>
+    <string>-c</string><string>/usr/local/etc/rbcpd/rbcpd.toml</string>
+    <string>run</string>
+  </array>
+  <key>UserName</key><string>_rbcpd</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardErrorPath</key><string>/usr/local/var/log/rbcpd.log</string>
+  <key>SoftResourceLimits</key><dict><key>NumberOfFiles</key><integer>65536</integer></dict>
+</dict>
+</plist>

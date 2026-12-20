@@ -29,8 +29,27 @@ use std::time::Duration;
 
 pub const KEY_LEN: usize = 32;
 pub type Key = [u8; KEY_LEN];
+/// Identifies a per-session key issued by a multi-user server. Not secret:
+/// the key it names is what authenticates the connection.
+pub type TicketId = [u8; 16];
+/// Maps an incoming connection's ticket (or `None` for a pre-shared key) to
+/// the key that connection must prove it holds.
+pub type KeyResolver<'a> = &'a (dyn Fn(Option<&TicketId>) -> Option<Key> + Sync);
+
+fn peer_name(stream: &TcpStream) -> String {
+    stream.peer_addr().map(|a| a.to_string()).unwrap_or_else(|_| "unknown peer".into())
+}
+
+fn set_handshake_timeouts(stream: &TcpStream) -> io::Result<()> {
+    stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+    stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))
+}
 
 const MAGIC: &[u8; 8] = b"RBCP/v1\n";
+/// Hello for a client presenting a ticket (multi-user servers).
+const MAGIC_TICKET: &[u8; 8] = b"RBCP/T1\n";
+#[cfg_attr(not(feature = "quic"), allow(dead_code))]
+const MAGIC_BOUND_TICKET: &[u8; 8] = b"RBCPQT1\n";
 #[cfg_attr(not(feature = "quic"), allow(dead_code))]
 const MAGIC_BOUND: &[u8; 8] = b"RBCPQ/1\n";
 const SALT_LEN: usize = 32;
@@ -88,22 +107,20 @@ pub struct SecureConn {
 }
 
 impl SecureConn {
-    /// Perform the salt exchange and derive directional keys.
-    /// `initiator` is true for the side that opened the TCP connection.
-    pub fn tcp_handshake(stream: TcpStream, key: &Key, initiator: bool) -> Result<Self> {
-        let peer = stream
-            .peer_addr()
-            .map(|a| a.to_string())
-            .unwrap_or_else(|_| "unknown peer".into());
-        stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
-        stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
-
+    /// Client side of the TCP handshake. With a `ticket`, the server looks the
+    /// session key up by that id (multi-user servers such as rbcpd); without
+    /// one, both ends share a single pre-agreed key.
+    pub fn tcp_client(stream: TcpStream, key: &Key, ticket: Option<&TicketId>) -> Result<Self> {
+        let peer = peer_name(&stream);
+        set_handshake_timeouts(&stream)?;
         let my_salt: [u8; SALT_LEN] = random_bytes();
-        let mut hello = [0u8; 8 + SALT_LEN];
-        hello[..8].copy_from_slice(MAGIC);
-        hello[8..].copy_from_slice(&my_salt);
+        let mut hello = Vec::with_capacity(8 + SALT_LEN + 16);
+        hello.extend_from_slice(if ticket.is_some() { MAGIC_TICKET } else { MAGIC });
+        hello.extend_from_slice(&my_salt);
+        if let Some(t) = ticket {
+            hello.extend_from_slice(t);
+        }
         (&stream).write_all(&hello).context("handshake: send failed")?;
-
         let mut theirs = [0u8; 8 + SALT_LEN];
         (&stream)
             .read_exact(&mut theirs)
@@ -111,12 +128,55 @@ impl SecureConn {
         if &theirs[..8] != MAGIC {
             bail!("handshake with {peer}: not an rbcp endpoint, or incompatible protocol version");
         }
-        let peer_salt = &theirs[8..];
-        let (salt_i, salt_r) = if initiator {
-            (&my_salt[..], peer_salt)
-        } else {
-            (peer_salt, &my_salt[..])
+        let peer_salt: [u8; SALT_LEN] = theirs[8..].try_into().unwrap();
+        Self::tcp_finish(stream, key, &my_salt, &peer_salt, true, peer)
+    }
+
+    /// Server side of the TCP handshake. `resolve` maps the client's ticket
+    /// (or `None` for a pre-shared key) to the session key. Returns the
+    /// connection and the ticket it used.
+    pub fn tcp_server(stream: TcpStream, resolve: KeyResolver) -> Result<(Self, Option<TicketId>)> {
+        let peer = peer_name(&stream);
+        set_handshake_timeouts(&stream)?;
+        let my_salt: [u8; SALT_LEN] = random_bytes();
+        let mut hello = [0u8; 8 + SALT_LEN];
+        hello[..8].copy_from_slice(MAGIC);
+        hello[8..].copy_from_slice(&my_salt);
+        (&stream).write_all(&hello).context("handshake: send failed")?;
+
+        let mut magic = [0u8; 8];
+        (&stream)
+            .read_exact(&mut magic)
+            .with_context(|| format!("handshake with {peer}: connection closed"))?;
+        let ticketed = match &magic {
+            m if m == MAGIC => false,
+            m if m == MAGIC_TICKET => true,
+            _ => bail!("handshake with {peer}: not an rbcp endpoint, or incompatible protocol version"),
         };
+        let mut peer_salt = [0u8; SALT_LEN];
+        (&stream).read_exact(&mut peer_salt)?;
+        let ticket = if ticketed {
+            let mut t = [0u8; 16];
+            (&stream).read_exact(&mut t)?;
+            Some(t)
+        } else {
+            None
+        };
+        let key = resolve(ticket.as_ref())
+            .ok_or_else(|| anyhow!("handshake with {peer}: unknown or expired ticket"))?;
+        let conn = Self::tcp_finish(stream, &key, &my_salt, &peer_salt, false, peer)?;
+        Ok((conn, ticket))
+    }
+
+    fn tcp_finish(
+        stream: TcpStream,
+        key: &Key,
+        my_salt: &[u8; SALT_LEN],
+        peer_salt: &[u8; SALT_LEN],
+        initiator: bool,
+        peer: String,
+    ) -> Result<Self> {
+        let (salt_i, salt_r) = if initiator { (my_salt, peer_salt) } else { (peer_salt, my_salt) };
         let derive = |label: &[u8]| -> [u8; 32] {
             let mut h = blake3::Hasher::new_keyed(key);
             h.update(label);
@@ -145,30 +205,16 @@ impl SecureConn {
         })
     }
 
-    #[cfg_attr(not(feature = "quic"), allow(dead_code))]
-    /// Authenticate a stream on an already-encrypted transport by exchanging
-    /// MACs over the transport's exported keying material (channel binding).
-    pub fn channel_bound(
-        tx: Box<dyn TxHalf>,
-        rx: Box<dyn Read + Send>,
-        binding: &[u8; 32],
-        key: &Key,
-        initiator: bool,
-        peer: String,
-    ) -> Result<Self> {
-        let proof = |role: &[u8]| -> blake3::Hash {
-            let mut h = blake3::Hasher::new_keyed(key);
-            h.update(b"rbcp quic channel binding v1 ");
-            h.update(role);
-            h.update(binding);
-            h.finalize()
-        };
-        let (mine, theirs) = if initiator {
-            (proof(b"client"), proof(b"server"))
-        } else {
-            (proof(b"server"), proof(b"client"))
-        };
-        let mut conn = Self {
+    fn proof(key: &Key, binding: &[u8; 32], role: &[u8]) -> blake3::Hash {
+        let mut h = blake3::Hasher::new_keyed(key);
+        h.update(b"rbcp quic channel binding v1 ");
+        h.update(role);
+        h.update(binding);
+        h.finalize()
+    }
+
+    fn bound_conn(tx: Box<dyn TxHalf>, rx: Box<dyn Read + Send>, peer: String) -> Self {
+        Self {
             reader: BufReader::with_capacity(256 * 1024, rx),
             writer: BufWriter::with_capacity(256 * 1024, tx),
             cipher: None,
@@ -176,23 +222,79 @@ impl SecureConn {
             rx_ctr: 0,
             max_frame: HANDSHAKE_MAX_FRAME,
             peer,
-        };
-        let mut hello = MAGIC_BOUND.to_vec();
-        hello.extend_from_slice(mine.as_bytes());
+        }
+    }
+
+    /// Client side of channel binding on an already-encrypted transport
+    /// (QUIC/TLS): send our proof (and ticket), then check the server's.
+    #[cfg_attr(not(feature = "quic"), allow(dead_code))]
+    pub fn channel_bound_client(
+        tx: Box<dyn TxHalf>,
+        rx: Box<dyn Read + Send>,
+        binding: &[u8; 32],
+        key: &Key,
+        ticket: Option<&TicketId>,
+        peer: String,
+    ) -> Result<Self> {
+        let mut conn = Self::bound_conn(tx, rx, peer);
+        let mut hello = Vec::with_capacity(8 + 16 + 32);
+        hello.extend_from_slice(if ticket.is_some() { MAGIC_BOUND_TICKET } else { MAGIC_BOUND });
+        if let Some(t) = ticket {
+            hello.extend_from_slice(t);
+        }
+        hello.extend_from_slice(Self::proof(key, binding, b"client").as_bytes());
         conn.writer.write_all(&hello)?;
         conn.writer.flush()?;
         let mut got = [0u8; 8 + 32];
         conn.reader
             .read_exact(&mut got)
-            .with_context(|| format!("handshake with {}: connection closed", conn.peer))?;
+            .with_context(|| format!("handshake with {}: connection closed (wrong key or expired ticket?)", conn.peer))?;
         if &got[..8] != MAGIC_BOUND {
             bail!("handshake with {}: not an rbcp endpoint, or incompatible protocol version", conn.peer);
         }
         // blake3::Hash comparison is constant-time.
-        if blake3::Hash::from_bytes(got[8..].try_into().unwrap()) != theirs {
+        if blake3::Hash::from_bytes(got[8..].try_into().unwrap()) != Self::proof(key, binding, b"server") {
             bail!("authentication failed for {} (wrong session key, or connection intercepted)", conn.peer);
         }
         Ok(conn)
+    }
+
+    /// Server side of channel binding: read and check the client's proof
+    /// first, and only then reveal ours.
+    #[cfg_attr(not(feature = "quic"), allow(dead_code))]
+    pub fn channel_bound_server(
+        tx: Box<dyn TxHalf>,
+        rx: Box<dyn Read + Send>,
+        binding: &[u8; 32],
+        resolve: KeyResolver,
+        peer: String,
+    ) -> Result<(Self, Option<TicketId>)> {
+        let mut conn = Self::bound_conn(tx, rx, peer);
+        let mut magic = [0u8; 8];
+        conn.reader
+            .read_exact(&mut magic)
+            .with_context(|| format!("handshake with {}: connection closed", conn.peer))?;
+        let ticket = match &magic {
+            m if m == MAGIC_BOUND => None,
+            m if m == MAGIC_BOUND_TICKET => {
+                let mut t = [0u8; 16];
+                conn.reader.read_exact(&mut t)?;
+                Some(t)
+            }
+            _ => bail!("handshake with {}: not an rbcp endpoint, or incompatible protocol version", conn.peer),
+        };
+        let mut proof = [0u8; 32];
+        conn.reader.read_exact(&mut proof)?;
+        let key = resolve(ticket.as_ref())
+            .ok_or_else(|| anyhow!("handshake with {}: unknown or expired ticket", conn.peer))?;
+        if blake3::Hash::from_bytes(proof) != Self::proof(&key, binding, b"client") {
+            bail!("authentication failed for {} (wrong session key, or connection intercepted)", conn.peer);
+        }
+        let mut hello = MAGIC_BOUND.to_vec();
+        hello.extend_from_slice(Self::proof(&key, binding, b"server").as_bytes());
+        conn.writer.write_all(&hello)?;
+        conn.writer.flush()?;
+        Ok((conn, ticket))
     }
 
     /// Call once the peer has proven knowledge of the key (i.e. after the first

@@ -13,7 +13,7 @@
 //! rbcp's engine uses plain threads, so the async quinn streams are wrapped in
 //! blocking `Read`/`Write` adapters that drive a shared tokio runtime.
 
-use crate::crypto::{Key, SecureConn, TxHalf};
+use crate::crypto::{Key, KeyResolver, SecureConn, TicketId, TxHalf};
 use anyhow::{Context, Result, anyhow, bail};
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use quinn::{Endpoint, EndpointConfig, TokioRuntime, TransportConfig, VarInt};
@@ -196,7 +196,8 @@ impl QuicListener {
 }
 
 /// Complete the handshake for an incoming connection and authenticate it.
-pub fn establish_server(incoming: quinn::Incoming, key: &Key) -> Result<SecureConn> {
+/// Returns the connection and the ticket it presented, if any.
+pub fn establish_server(incoming: quinn::Incoming, resolve: KeyResolver) -> Result<(SecureConn, Option<TicketId>)> {
     let peer = incoming.remote_address().to_string();
     let (conn, send, recv) = rt().block_on(async {
         let conn = tokio::time::timeout(CONNECT_TIMEOUT, incoming)
@@ -208,12 +209,11 @@ pub fn establish_server(incoming: quinn::Incoming, key: &Key) -> Result<SecureCo
         anyhow::Ok((conn, send, recv))
     })?;
     let b = binding(&conn)?;
-    SecureConn::channel_bound(
+    SecureConn::channel_bound_server(
         Box::new(QuicTx { send, conn, _endpoint: None }),
         Box::new(QuicRx { recv }),
         &b,
-        key,
-        false,
+        resolve,
         peer,
     )
 }
@@ -257,7 +257,7 @@ impl ServerCertVerifier for ChannelBoundVerifier {
     }
 }
 
-pub fn connect(addr: &str, key: &Key, o: &QuicOpts) -> Result<SecureConn> {
+pub fn connect(addr: &str, key: &Key, ticket: Option<&TicketId>, o: &QuicOpts) -> Result<SecureConn> {
     let target: SocketAddr = addr
         .to_socket_addrs()
         .with_context(|| format!("cannot resolve {addr}"))?
@@ -289,12 +289,12 @@ pub fn connect(addr: &str, key: &Key, o: &QuicOpts) -> Result<SecureConn> {
         })
         .with_context(|| format!("QUIC connection to {addr} failed"))?;
     let b = binding(&conn)?;
-    SecureConn::channel_bound(
+    SecureConn::channel_bound_client(
         Box::new(QuicTx { send, conn, _endpoint: Some(endpoint) }),
         Box::new(QuicRx { recv }),
         &b,
         key,
-        true,
+        ticket,
         addr.to_string(),
     )
 }

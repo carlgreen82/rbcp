@@ -1,0 +1,33 @@
+[package]
+name = "rbcpd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "rbcp site server: web interface, single sign-on and managed transfers"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rbcp-core = { workspace = true, features = ["quic", "zstd"] }
+tokio = { workspace = true, features = ["full"] }
+axum = "0.8.9"
+axum-server = { version = "0.9.2", features = ["tls-rustls-no-provider"] }
+tower-http = { version = "0.7.1", features = ["fs"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+argon2 = "0.5.3"
+toml = "1.2.3"
+openidconnect = { version = "4.1.0", features = ["reqwest", "rustls-tls"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
+rcgen = { version = "0.14.11", default-features = false, features = ["crypto", "aws_lc_rs", "pem"] }
+tokio-util = { version = "0.7.20", features = ["io"] }
+getrandom = "0.4.3"
+blake3 = "1.8.9"
+futures-util = "0.3.34"
+url = "2.5.9"
+base64 = "0.23.1"
+sha2 = "0.11.3"
+filetime = "0.2.30"
+rpassword = "7"
