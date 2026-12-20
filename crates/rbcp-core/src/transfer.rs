@@ -15,10 +15,20 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// Observes a transfer as it runs (used by rbcpd for live progress and
+/// history). Called from the worker threads, so keep it cheap.
+pub trait TransferHooks: Send + Sync {
+    /// The plan is known: this many bytes in this many files will move.
+    fn planned(&self, _bytes: u64, _files: u64) {}
+    /// Another `bytes` of file data have been sent or written.
+    fn progressed(&self, _bytes: u64) {}
+}
+
 #[derive(Clone, Default)]
 pub struct Ui {
     pub progress: bool,
     pub verbose: bool,
+    pub hooks: Option<Arc<dyn TransferHooks>>,
 }
 
 impl Ui {
@@ -46,8 +56,13 @@ impl Ui {
 pub struct Stats {
     pub files: u64,
     pub skipped: u64,
+    /// File bytes transferred (uncompressed).
     pub bytes: u64,
     pub verified: u64,
+    /// Block payload bytes actually sent over the network (after compression).
+    pub wire_bytes: u64,
+    /// Whether compression was in use (after negotiation with the peer).
+    pub compressed: bool,
 }
 
 // ---------------------------------------------------------------- rate limit
@@ -137,6 +152,134 @@ fn send_batched<T: Clone>(ctrl: &mut SecureConn, items: &[T], mk: impl Fn(Vec<T>
     Ok(())
 }
 
+// ---------------------------------------------------------------- block frames
+
+/// Builds DATA / DATA_Z frames on the sending side.
+struct BlockPacker {
+    #[cfg(feature = "zstd")]
+    comp: Option<zstd::bulk::Compressor<'static>>,
+    #[cfg(feature = "zstd")]
+    raw: Vec<u8>,
+    /// Incompressible-data detection: consecutive blocks of `last_fid` that
+    /// didn't shrink, and a counter for occasional re-probing.
+    #[cfg(feature = "zstd")]
+    last_fid: u32,
+    #[cfg(feature = "zstd")]
+    misses: u32,
+    #[cfg(feature = "zstd")]
+    probe: u32,
+}
+
+/// After this many blocks of a file fail to compress, only try every
+/// `PROBE_EVERY`th block of that file.
+#[cfg(feature = "zstd")]
+const MISSES_BEFORE_SKIP: u32 = 2;
+#[cfg(feature = "zstd")]
+const PROBE_EVERY: u32 = 8;
+
+impl BlockPacker {
+    fn new(level: i32) -> Result<Self> {
+        #[cfg(feature = "zstd")]
+        {
+            let comp = if level > 0 { Some(zstd::bulk::Compressor::new(level)?) } else { None };
+            Ok(Self { comp, raw: Vec::new(), last_fid: u32::MAX, misses: 0, probe: 0 })
+        }
+        #[cfg(not(feature = "zstd"))]
+        {
+            if level > 0 {
+                bail!("this build of rbcp has no compression support");
+            }
+            Ok(Self {})
+        }
+    }
+
+    fn header(buf: &mut Vec<u8>, kind: u8, fid: u32, off: u64) {
+        buf.clear();
+        buf.push(kind);
+        buf.extend_from_slice(&fid.to_be_bytes());
+        buf.extend_from_slice(&off.to_be_bytes());
+    }
+
+    /// Fill `buf` with the frame for one block and return the number of
+    /// payload bytes that will go over the network.
+    fn pack(&mut self, buf: &mut Vec<u8>, f: &File, fid: u32, off: u64, len: usize) -> std::io::Result<usize> {
+        #[cfg(feature = "zstd")]
+        if let Some(c) = self.comp.as_mut() {
+            if fid != self.last_fid {
+                (self.last_fid, self.misses, self.probe) = (fid, 0, 0);
+            }
+            let skip = self.misses >= MISSES_BEFORE_SKIP && {
+                self.probe += 1;
+                !self.probe.is_multiple_of(PROBE_EVERY)
+            };
+            if skip {
+                Self::header(buf, T_DATA, fid, off);
+                buf.resize(DATA_HDR + len, 0);
+                fsutil::read_exact_at(f, &mut buf[DATA_HDR..], off)?;
+                return Ok(len);
+            }
+            self.raw.resize(len, 0);
+            fsutil::read_exact_at(f, &mut self.raw, off)?;
+            Self::header(buf, T_DATA_Z, fid, off);
+            buf.extend_from_slice(&(len as u32).to_be_bytes());
+            buf.resize(DATA_Z_HDR + zstd::compress_bound(len), 0);
+            let n = c.compress_to_buffer(&self.raw[..], &mut buf[DATA_Z_HDR..])?;
+            // Only worth sending compressed if it saves at least ~5%;
+            // already-compressed data (video, archives, JPEG) goes as-is.
+            if (n as u64) * 100 < (len as u64) * 95 {
+                buf.truncate(DATA_Z_HDR + n);
+                self.misses = 0;
+                return Ok(n);
+            }
+            self.misses += 1;
+            Self::header(buf, T_DATA, fid, off);
+            buf.extend_from_slice(&self.raw);
+            return Ok(len);
+        }
+        Self::header(buf, T_DATA, fid, off);
+        buf.resize(DATA_HDR + len, 0);
+        fsutil::read_exact_at(f, &mut buf[DATA_HDR..], off)?;
+        Ok(len)
+    }
+}
+
+/// Decodes DATA_Z payloads on the receiving side.
+#[derive(Default)]
+struct BlockUnpacker {
+    #[cfg(feature = "zstd")]
+    dec: Option<zstd::bulk::Decompressor<'static>>,
+    #[cfg(feature = "zstd")]
+    out: Vec<u8>,
+}
+
+impl BlockUnpacker {
+    /// Decompress one block. Output is capped at `raw_len` bytes, so a
+    /// malicious peer can't use a "zip bomb" to exhaust memory.
+    #[cfg_attr(not(feature = "zstd"), allow(unused_variables))]
+    fn decompress(&mut self, src: &[u8], raw_len: usize) -> Result<&[u8]> {
+        #[cfg(feature = "zstd")]
+        {
+            if self.dec.is_none() {
+                self.dec = Some(zstd::bulk::Decompressor::new()?);
+            }
+            self.out.clear();
+            self.out.reserve_exact(raw_len);
+            let n = self
+                .dec
+                .as_mut()
+                .unwrap()
+                .decompress_to_buffer(src, &mut self.out)
+                .map_err(|_| anyhow!("corrupt compressed block"))?;
+            if n != raw_len {
+                bail!("compressed block has the wrong length");
+            }
+            Ok(&self.out[..n])
+        }
+        #[cfg(not(feature = "zstd"))]
+        bail!("received compressed data, but this build of rbcp has no compression support")
+    }
+}
+
 // ---------------------------------------------------------------- sender
 
 /// Hands out (file id, block index) work items to sender threads.
@@ -213,15 +356,30 @@ pub fn run_sender(
     let abort = Arc::new(AtomicBool::new(false));
     let limiter = RateLimiter::new(opts.rate_limit);
     let pb = ui.bar(total);
+    let hooks = ui.hooks.clone();
+    if let Some(h) = &hooks {
+        h.planned(total, planned_ids.len() as u64);
+    }
+    let wire = Arc::new(AtomicU64::new(0));
+    let level = opts.compress;
 
     let mut handles = Vec::new();
     for mut conn in data {
-        let (entries, paths, queue, abort, limiter, pb) =
-            (entries.clone(), paths.clone(), queue.clone(), abort.clone(), limiter.clone(), pb.clone());
+        let (entries, paths, queue, abort, limiter, pb, wire, hooks) = (
+            entries.clone(),
+            paths.clone(),
+            queue.clone(),
+            abort.clone(),
+            limiter.clone(),
+            pb.clone(),
+            wire.clone(),
+            hooks.clone(),
+        );
         handles.push(thread::spawn(move || -> Result<()> {
             let res = (|| -> Result<()> {
                 let mut cur: Option<(u32, File)> = None;
                 let mut buf = Vec::with_capacity(DATA_HDR + bs as usize + 16);
+                let mut packer = BlockPacker::new(level)?;
                 while !abort.load(Ordering::Relaxed) {
                     let Some((fid, blk)) = queue.next() else { break };
                     let e = &entries[fid as usize];
@@ -233,18 +391,18 @@ pub fn run_sender(
                         cur = Some((fid, f));
                     }
                     let f = &cur.as_ref().unwrap().1;
-                    buf.clear();
-                    buf.push(T_DATA);
-                    buf.extend_from_slice(&fid.to_be_bytes());
-                    buf.extend_from_slice(&off.to_be_bytes());
-                    buf.resize(DATA_HDR + len, 0);
-                    fsutil::read_exact_at(f, &mut buf[DATA_HDR..], off)
+                    let sent = packer
+                        .pack(&mut buf, f, fid, off, len)
                         .with_context(|| format!("read {}", paths[fid as usize].display()))?;
                     if let Some(l) = &limiter {
-                        l.acquire(len as u64);
+                        l.acquire(sent as u64);
                     }
                     conn.send_buf(&mut buf)?;
+                    wire.fetch_add(sent as u64, Ordering::Relaxed);
                     pb.inc(len as u64);
+                    if let Some(h) = &hooks {
+                        h.progressed(len as u64);
+                    }
                 }
                 buf.clear();
                 buf.push(T_END);
@@ -288,6 +446,8 @@ pub fn run_sender(
         skipped: file_count - planned_ids.len() as u64 - empty_files,
         bytes: total,
         verified,
+        wire_bytes: wire.load(Ordering::Relaxed),
+        compressed: opts.compress > 0,
     })
 }
 
@@ -525,28 +685,50 @@ pub fn run_receiver(
     let files = Arc::new(files);
     let errors = Arc::new(Mutex::new(Vec::<String>::new()));
     let pb = ui.bar(total);
+    let hooks = ui.hooks.clone();
+    if let Some(h) = &hooks {
+        h.planned(total, files.len() as u64);
+    }
+    let wire = Arc::new(AtomicU64::new(0));
     let mut handles = Vec::new();
     for mut conn in data {
-        let (files, errors, pb) = (files.clone(), errors.clone(), pb.clone());
+        let (files, errors, pb, wire, hooks) = (files.clone(), errors.clone(), pb.clone(), wire.clone(), hooks.clone());
         handles.push(thread::spawn(move || {
             let res = (|| -> Result<()> {
                 let mut buf = Vec::new();
+                let mut unpacker = BlockUnpacker::default();
                 loop {
                     conn.recv_into(&mut buf)?;
-                    match buf.first() {
+                    let compressed = match buf.first() {
                         Some(&T_END) => return Ok(()),
-                        Some(&T_DATA) if buf.len() >= DATA_HDR => {}
+                        Some(&T_DATA) if buf.len() >= DATA_HDR => false,
+                        Some(&T_DATA_Z) if buf.len() >= DATA_Z_HDR => true,
                         _ => bail!("protocol error on data stream"),
-                    }
+                    };
                     let fid = u32::from_be_bytes(buf[1..5].try_into().unwrap());
                     let off = u64::from_be_bytes(buf[5..13].try_into().unwrap());
-                    let payload = &buf[DATA_HDR..];
                     let rf = files.get(&fid).ok_or_else(|| anyhow!("data for unexpected file id {fid}"))?;
                     let blk = off / bs;
                     let expect = bs.min(rf.entry.size.saturating_sub(off));
-                    if off % bs != 0 || blk >= rf.nblocks || payload.len() as u64 != expect {
+                    if off % bs != 0 || blk >= rf.nblocks {
                         bail!("malformed block for {}", rf.entry.path);
                     }
+                    // Validate the (uncompressed) length before doing any work.
+                    let (payload, wire_len): (&[u8], usize) = if compressed {
+                        let raw_len = u32::from_be_bytes(buf[13..17].try_into().unwrap()) as u64;
+                        if raw_len != expect {
+                            bail!("malformed block for {}", rf.entry.path);
+                        }
+                        let src = &buf[DATA_Z_HDR..];
+                        (unpacker.decompress(src, expect as usize)?, src.len())
+                    } else {
+                        let p = &buf[DATA_HDR..];
+                        if p.len() as u64 != expect {
+                            bail!("malformed block for {}", rf.entry.path);
+                        }
+                        (p, p.len())
+                    };
+                    wire.fetch_add(wire_len as u64, Ordering::Relaxed);
                     {
                         let guard = rf.file.read().unwrap();
                         let Some(f) = guard.as_ref() else { continue }; // duplicate after finalize
@@ -554,6 +736,9 @@ pub fn run_receiver(
                             .with_context(|| format!("write {}", rf.part_path.display()))?;
                     }
                     pb.inc(payload.len() as u64);
+                    if let Some(h) = &hooks {
+                        h.progressed(payload.len() as u64);
+                    }
                     if rf.mark(blk) {
                         if rf.remaining.fetch_sub(1, Ordering::SeqCst) == 1 {
                             rf.finalize()?;
@@ -614,5 +799,12 @@ pub fn run_receiver(
     if !errors.is_empty() {
         bail!("{} error(s):\n  {}", errors.len(), errors.join("\n  "));
     }
-    Ok(Stats { files: transferred, skipped: file_count - transferred, bytes: total, verified })
+    Ok(Stats {
+        files: transferred,
+        skipped: file_count - transferred,
+        bytes: total,
+        verified,
+        wire_bytes: wire.load(Ordering::Relaxed),
+        compressed: opts.compress > 0,
+    })
 }

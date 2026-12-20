@@ -1,0 +1,22 @@
+[package]
+name = "rbcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Fast parallel-stream, encrypted file copy - a modern BBCP"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+hex.workspace = true
+rbcp-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+rustls-platform-verifier = "0.7.1"
+sha2 = "0.11.3"
+
+[features]
+default = ["quic", "zstd"]
+quic = ["rbcp-core/quic"]
+zstd = ["rbcp-core/zstd"]

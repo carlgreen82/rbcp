@@ -2,13 +2,11 @@
 //! copies, bootstrapped over SSH, with end-to-end encryption and restartable
 //! transfers.
 
-mod crypto;
-mod fsutil;
-mod proto;
 #[cfg(feature = "quic")]
-mod quic;
-mod session;
-mod transfer;
+use rbcp_core::quic;
+mod site;
+
+use rbcp_core::{crypto, proto, session, transfer};
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand};
@@ -17,7 +15,8 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::{Duration, Instant};
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// zstd level used by plain -c.
+const DEFAULT_COMPRESS_LEVEL: i32 = 1;
 
 #[derive(Parser)]
 #[command(
@@ -37,6 +36,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
         PATHS:\n  \
         [user@]host:path     remote over SSH\n  \
         rbcp://host:port/p   remote rbcp server (pre-shared key; '//' for absolute paths)\n  \
+        https://site/area/p  rbcpd site (sign in first: rbcp login https://site)\n  \
         anything else        local path",
     args_conflicts_with_subcommands = true,
     subcommand_negates_reqs = true
@@ -55,9 +55,29 @@ enum Cmd {
     Serve(ServeArgs),
     /// Print a new random 256-bit key for standalone server mode.
     Keygen,
+    /// Sign in to an rbcpd site (opens your browser; single sign-on works).
+    Login {
+        /// The site, e.g. https://data.example.org
+        site: String,
+        /// Don't open a browser here: print an address to open on any device,
+        /// then paste the code it shows (for SSH sessions and servers).
+        #[arg(long)]
+        no_browser: bool,
+        /// Trust the site's certificate if it has this SHA-256 fingerprint
+        /// (for sites with self-signed certificates; rbcpd prints it).
+        #[arg(long, value_name = "SHA256")]
+        fingerprint: Option<String>,
+        /// Trust an untrusted certificate without asking (testing only).
+        #[arg(long, hide = true)]
+        trust_on_first_use: bool,
+    },
+    /// Sign out of an rbcpd site and revoke this computer's sign-in.
+    Logout { site: String },
+    /// List the rbcpd sites this computer knows.
+    Sites,
 }
 
-#[derive(Args)]
+#[derive(Args, Clone)]
 struct CopyArgs {
     /// Source path(s) followed by the destination.
     #[arg(required = true, num_args = 2.., value_name = "SOURCE... DEST")]
@@ -102,6 +122,17 @@ struct CopyArgs {
     /// Preserve permission bits (modification times are always preserved).
     #[arg(short = 'p', long)]
     preserve: bool,
+
+    /// Compress blocks with zstd before sending. Helps when the network is
+    /// the bottleneck and the data compresses (text, logs, CSV, raw images);
+    /// blocks that don't shrink are sent as-is.
+    #[arg(short = 'c', long)]
+    compress: bool,
+
+    /// zstd compression level, 1 (fastest, default) to 19 (smallest).
+    /// Implies -c. Higher levels only pay off on very slow links.
+    #[arg(long = "compress-level", value_name = "N", value_parser = clap::value_parser!(i32).range(1..=19))]
+    compress_level: Option<i32>,
 
     /// Don't fsync partial files at checkpoints. Faster on some storage;
     /// resume stays correct after a kill or network failure, but not after
@@ -324,6 +355,8 @@ fn parse_port_range(s: Option<&str>) -> Result<(u16, u16)> {
 #[derive(Debug, Clone, PartialEq)]
 enum Endpoint {
     Local(String),
+    /// An rbcpd site: `https://host[:port]/area/path`.
+    Site(site::SiteUrl),
     Ssh { userhost: String, host: String, path: String },
     Direct { addr: String, path: String },
 }
@@ -334,17 +367,24 @@ impl Endpoint {
             Endpoint::Local(_) => None,
             Endpoint::Ssh { userhost, .. } => Some(format!("ssh:{userhost}")),
             Endpoint::Direct { addr, .. } => Some(format!("rbcp:{addr}")),
+            Endpoint::Site(u) => Some(u.origin.clone()),
         }
     }
     fn path(&self) -> &str {
         match self {
             Endpoint::Local(p) => p,
             Endpoint::Ssh { path, .. } | Endpoint::Direct { path, .. } => path,
+            Endpoint::Site(u) => &u.path,
         }
     }
 }
 
 fn parse_endpoint(s: &str) -> Endpoint {
+    if s.starts_with("https://")
+        && let Ok(u) = site::parse_url(s)
+    {
+        return Endpoint::Site(u);
+    }
     if let Some(rest) = s.strip_prefix("rbcp://") {
         let (addr, path) = rest.split_once('/').unwrap_or((rest, ""));
         return Endpoint::Direct {
@@ -534,6 +574,9 @@ fn cmd_copy(a: CopyArgs) -> Result<()> {
     if a.block_size < session::MIN_BLOCK || a.block_size > session::MAX_BLOCK {
         bail!("block size must be between 4K and 32M");
     }
+    if (a.compress || a.compress_level.is_some()) && !cfg!(feature = "zstd") {
+        bail!("this build of rbcp has no compression support (rebuild with the default `zstd` feature)");
+    }
     let (dest_s, srcs_s) = a.paths.split_last().unwrap();
     let dest = parse_endpoint(dest_s);
     let srcs: Vec<Endpoint> = srcs_s.iter().map(|s| parse_endpoint(s)).collect();
@@ -547,8 +590,13 @@ fn cmd_copy(a: CopyArgs) -> Result<()> {
         follow_links: a.follow_links,
         rate_limit: a.limit.unwrap_or(0),
         sync: !a.no_sync,
+        compress: if a.compress || a.compress_level.is_some() {
+            a.compress_level.unwrap_or(DEFAULT_COMPRESS_LEVEL)
+        } else {
+            0
+        },
     };
-    let ui = transfer::Ui { progress: !a.quiet, verbose: a.verbose };
+    let ui = transfer::Ui { progress: !a.quiet, verbose: a.verbose, hooks: None };
     let started = Instant::now();
     let transport = make_transport(a.transport, a.cc, a.window)?;
     let window = a.window.map(|w| w as usize);
@@ -572,14 +620,12 @@ fn cmd_copy(a: CopyArgs) -> Result<()> {
         let st = if a.transport == TransportArg::Quic { ServeTransport::Quic } else { ServeTransport::Tcp };
         let (listeners, port) = bind_listeners("127.0.0.1", (0, 0), st, a.cc, a.window)?;
         std::thread::spawn(move || {
-            let cfg = session::ServerCfg { key, root: None, verbose: false };
+            let cfg = session::ServerCfg { auth: session::ServerAuth::Static { key, root: None }, verbose: false };
             let _ = session::serve(listeners, cfg, true);
         });
+        let target = session::Target { transport, addr: format!("127.0.0.1:{port}"), key, ticket: None, window };
         let stats = session::run_client(
-            transport,
-            &format!("127.0.0.1:{port}"),
-            &key,
-            window,
+            &target,
             proto::Request { op: proto::Op::Push, sources: vec![], dest: dest_s.clone(), dest_is_dir: ends_with_sep(dest_s), opts },
             session::LocalRole::Send(srcs.iter().map(|s| PathBuf::from(s.path())).collect()),
             &ui,
@@ -588,7 +634,9 @@ fn cmd_copy(a: CopyArgs) -> Result<()> {
     } else {
         let first = src_remote[0].clone();
         if first.is_none() || src_remote.iter().any(|r| *r != first) {
-            bail!("all sources must be on the same remote host when the destination is local");
+            // Sources on several hosts (or a mix of remote and local): one
+            // session per host, one after another, into the same folder.
+            return copy_from_many(&a, srcs_s, dest_s, &src_remote);
         }
         remote_ep = srcs[0].clone();
         (
@@ -606,7 +654,7 @@ fn cmd_copy(a: CopyArgs) -> Result<()> {
     match remote_ep {
         Endpoint::Direct { addr, .. } => {
             let key = load_key(a.key_file.as_ref())?;
-            let stats = session::run_client(transport, &addr, &key, window, req, role, &ui);
+            let stats = session::run_client(&session::Target { transport, addr: addr.clone(), key, ticket: None, window }, req, role, &ui);
             report(stats, &a, started)
         }
         Endpoint::Ssh { userhost, host, .. } => {
@@ -624,8 +672,26 @@ fn cmd_copy(a: CopyArgs) -> Result<()> {
             if a.verbose {
                 eprintln!("rbcp: remote listening, connecting to {addr}");
             }
-            let stats = session::run_client(transport, &addr, &key, window, req, role, &ui);
+            let stats = session::run_client(&session::Target { transport, addr: addr.clone(), key, ticket: None, window }, req, role, &ui);
             server.finish();
+            report(stats, &a, started)
+        }
+        Endpoint::Site(url) => {
+            if url.path.trim_matches('/').is_empty() {
+                bail!("give a storage area in the site address, e.g. {}/projects/", url.origin);
+            }
+            let t = site::ticket(&url)?;
+            if a.transport == TransportArg::Quic && !t.quic {
+                bail!("{} does not accept QUIC transfers; leave out -t quic", url.origin);
+            }
+            if a.follow_links && a.verbose {
+                eprintln!("rbcp: note: sites never follow symbolic links on their side");
+            }
+            if a.verbose {
+                eprintln!("rbcp: transferring through {}", t.addr);
+            }
+            let target = session::Target { transport, addr: t.addr, key: t.key, ticket: Some(t.id), window };
+            let stats = session::run_client(&target, req, role, &ui);
             report(stats, &a, started)
         }
         Endpoint::Local(_) => unreachable!(),
@@ -641,6 +707,39 @@ fn human(n: f64) -> String {
         i += 1;
     }
     format!("{v:.2} {}", units[i])
+}
+
+/// Copy sources from several places (remote hosts, sites, local paths) into
+/// one local folder, one session per place.
+fn copy_from_many(a: &CopyArgs, srcs: &[String], dest: &str, ids: &[Option<String>]) -> Result<()> {
+    let mut groups: Vec<(Option<String>, Vec<String>)> = Vec::new();
+    for (src, id) in srcs.iter().zip(ids) {
+        match groups.iter_mut().find(|(g, _)| g == id) {
+            Some((_, list)) => list.push(src.clone()),
+            None => groups.push((id.clone(), vec![src.clone()])),
+        }
+    }
+    // Several sources always land inside a folder.
+    let dest = if ends_with_sep(dest) { dest.to_string() } else { format!("{dest}{}", std::path::MAIN_SEPARATOR) };
+    let n = groups.len();
+    let mut failed = Vec::new();
+    for (i, (id, list)) in groups.into_iter().enumerate() {
+        let from = id.clone().unwrap_or_else(|| "this computer".into());
+        if !a.quiet {
+            eprintln!("rbcp: [{}/{n}] from {from}", i + 1);
+        }
+        let mut sub = a.clone();
+        sub.paths = list;
+        sub.paths.push(dest.clone());
+        if let Err(e) = cmd_copy(sub) {
+            eprintln!("rbcp: error: from {from}: {e:#}");
+            failed.push(from);
+        }
+    }
+    if !failed.is_empty() {
+        bail!("{} of {n} source location(s) failed: {}", failed.len(), failed.join(", "));
+    }
+    Ok(())
 }
 
 fn report(stats: Result<transfer::Stats>, a: &CopyArgs, started: Instant) -> Result<()> {
@@ -659,6 +758,13 @@ fn report(stats: Result<transfer::Stats>, a: &CopyArgs, started: Instant) -> Res
         );
         if a.verify {
             line.push_str(&format!(", {} verified", s.verified));
+        }
+        if s.compressed && s.wire_bytes > 0 {
+            line.push_str(&format!(
+                ", compressed {:.1}:1 ({} sent)",
+                s.bytes as f64 / s.wire_bytes as f64,
+                human(s.wire_bytes as f64)
+            ));
         }
         eprintln!("{line}");
     }
@@ -695,7 +801,7 @@ fn cmd_serve(a: ServeArgs) -> Result<()> {
                 std::process::exit(4);
             }
         });
-        let cfg = session::ServerCfg { key, root: a.root, verbose: a.verbose };
+        let cfg = session::ServerCfg { auth: session::ServerAuth::Static { key, root: a.root }, verbose: a.verbose };
         return session::serve(listeners, cfg, true);
     }
     let addr = a.listen.ok_or_else(|| anyhow!("specify --listen ADDR (standalone) or --stdio (ssh)"))?;
@@ -717,7 +823,11 @@ fn cmd_serve(a: ServeArgs) -> Result<()> {
         what.push("quic/udp");
     }
     eprintln!("rbcp-server: listening on {host}:{port} ({})", what.join(" + "));
-    session::serve(listeners, session::ServerCfg { key, root: a.root, verbose: a.verbose }, a.once)
+    session::serve(
+        listeners,
+        session::ServerCfg { auth: session::ServerAuth::Static { key, root: a.root }, verbose: a.verbose },
+        a.once,
+    )
 }
 
 fn main() {
@@ -728,6 +838,11 @@ fn main() {
             println!("{}", hex::encode(crypto::random_bytes::<32>()));
             Ok(())
         }
+        Some(Cmd::Login { site, no_browser, fingerprint, trust_on_first_use }) => {
+            site::login(&site, site::LoginOpts { no_browser, fingerprint, yes: trust_on_first_use })
+        }
+        Some(Cmd::Logout { site }) => site::logout(&site),
+        Some(Cmd::Sites) => site::list(),
         None => cmd_copy(cli.copy),
     };
     if let Err(e) = res {

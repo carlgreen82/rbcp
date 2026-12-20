@@ -1,0 +1,29 @@
+[Unit]
+Description=rbcpd - rbcp site server (web interface, single sign-on, fast transfers)
+Documentation=file:///usr/share/doc/rbcp/rbcpd.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=rbcpd
+Group=rbcpd
+ExecStart=/usr/local/bin/rbcpd -c /etc/rbcpd/rbcpd.toml run
+Restart=on-failure
+RestartSec=5
+# Transfers write into the storage areas: list them here.
+ReadWritePaths=/var/lib/rbcpd /data
+StateDirectory=rbcpd
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LimitNOFILE=65536
+# Ports below 1024 (e.g. 443) without running as root:
+# AmbientCapabilities=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target

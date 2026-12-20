@@ -47,6 +47,8 @@ connection doesn't limit the whole transfer. Unlike BBCP, it:
 - **runs on Linux, macOS and Windows** as a single self-contained binary;
 - **can use QUIC over UDP** with BBR congestion control, which is much faster
   on long, lossy network paths;
+- **can compress on the fly** with zstd (`-c`), which multiplies throughput on
+  slower links when the data compresses well;
 - **needs no daemon**: SSH starts the remote side for each transfer, and a
   standalone server mode exists for hosts without SSH.
 
@@ -68,6 +70,9 @@ rbcp bigfile.iso alice@server:/data/
 
 # push a directory tree over 8 parallel streams
 rbcp -r -s 8 ./dataset server:/scratch/
+
+# logs or CSV over a slower link: compress on the fly
+rbcp -r -c ./logs server:/archive/
 
 # pull, resuming anything already transferred, and verify with BLAKE3
 rbcp -r -a -e server:/data/run42 ./
@@ -141,8 +146,8 @@ The first build takes a few minutes, mostly compiling the TLS library.
 
 NASM and CMake are **not** needed on x64 Windows. On Windows on ARM, also
 install LLVM (`winget install LLVM.LLVM`) for its `clang-cl` compiler. For a
-TCP-only build without the QUIC crypto library, use
-`cargo build --release --no-default-features`.
+TCP-only build without QUIC or compression (and without their C libraries),
+use `cargo build --release --no-default-features`.
 
 ### 3.2 Install rbcp.exe and add it to the PATH
 
@@ -423,8 +428,8 @@ receives them. The roles swap; nothing else changes.
 | Message | Direction | Purpose |
 |---|---|---|
 | `OpenControl { version }` | client → server | Asks for a new session. Over TCP, successfully decrypting this first frame proves the client has the key. |
-| `Welcome { session, version, software }` | server → client | 128-bit random session id; protocol and software versions. |
-| `Request { op, sources, dest, dest_is_dir, opts }` | client → server | Push or pull, paths, and the options that both ends must agree on (streams, block size, `-r -a -e -p -L`, rate limit). |
+| `Welcome { session, version, software, features }` | server → client | 128-bit random session id; protocol and software versions; optional features the server supports (currently `zstd`). If the client asked for `-c` and the server lacks `zstd`, the client warns and sends uncompressed. |
+| `Request { op, sources, dest, dest_is_dir, opts }` | client → server | Push or pull, paths, and the options that both ends must agree on (streams, block size, `-r -a -e -p -L`, rate limit, compression level). |
 | `Ack` | server → client | Paths resolved and checked (sources exist; `--root` respected). Problems are reported here as `Error`, before any data moves. |
 
 The server checks the options before acknowledging: 1–64 streams, block size
@@ -555,6 +560,11 @@ This is the same idea as channel binding in Kerberos and SCRAM.
   (within `--root`). Treat the key file like a password.
 - **Compromised endpoints** are outside rbcp's protection, as with any
   transfer tool.
+- **Compression and encryption together** can reveal something through the
+  size of each compressed block, when an attacker controls part of the data
+  that is mixed with secrets (the CRIME/BREACH style of attack). This is
+  rarely realistic for bulk file copies, but it is one reason `-c` is off by
+  default.
 
 ---
 
@@ -572,11 +582,14 @@ The largest frame accepted is 64 MiB + 4 KiB.
 |---|---|---|
 | `0x00` CTRL | `0x00` + JSON message | control connection |
 | `0x01` DATA | `0x01` · `u32 file id` · `u64 offset` · block bytes | data streams |
+| `0x03` DATA_Z | `0x03` · `u32 file id` · `u64 offset` · `u32 raw length` · zstd frame | data streams (`-c`) |
 | `0x02` END | `0x02` | data streams |
 
 Control messages are JSON because they are small and infrequent, and JSON is
 easy to debug and to extend. Data frames are binary, with a fixed 13-byte
-header in front of up to one block of file data.
+header in front of up to one block of file data. Compressed frames
+(`DATA_Z`) add the block's uncompressed length; the receiver checks it before
+decompressing and caps the output at that size.
 
 **Resume state file** (`name.rbcp-state`, little-endian): an 8-byte magic
 string `RBCPST1\0`, the source file's size, mtime seconds, mtime nanoseconds,
@@ -644,6 +657,52 @@ size is used, the file starts over.
   because they would overwrite each other.
 - **mtime is always preserved** (resume depends on it). Permission bits are
   preserved with `-p`. On Windows, only the read-only flag maps across.
+
+### 9.5 Compression (`-c`)
+
+With `-c`, each sender thread compresses its blocks with zstd before
+encrypting them, and each receiver thread decompresses before writing. Blocks
+are compressed independently, so compression fits the engine unchanged:
+
+- **Parallel by design:** every stream compresses on its own thread, so the
+  work spreads across CPU cores with no shared state.
+- **Nothing else changes:** blocks keep their original offsets and can still
+  arrive in any order. Resume, the block bitmap and `-e` checksums all work
+  on the uncompressed data, exactly as without `-c`.
+- **Incompressible data is sent as-is.** A block that doesn't shrink by at
+  least 5% goes out as a normal `DATA` frame. After two such blocks in a row
+  from the same file, a thread only tries every 8th block of that file, so
+  video, archives and JPEGs cost almost no extra CPU.
+- **Safe against "zip bombs":** the receiver decompresses into a buffer
+  capped at the block's expected size and rejects anything else.
+- **Rate limits apply to compressed bytes.** `-x` caps what goes over the
+  network, so compressible data moves faster under the same cap.
+
+The summary reports the result, for example
+`compressed 4.1:1 (112.94 MiB sent)`.
+
+**Levels.** `-c` uses zstd level 1, the fastest, which in testing also
+compressed as well as the higher levels on typical data. `--compress-level N`
+(1–19, implies `-c`) trades CPU for size; higher levels only pay off on very
+slow links.
+
+**Measured** (4 streams, 4 MiB blocks; synthetic data that compresses less
+than real logs typically do):
+
+| Data | No compression | `-c`, emulated 1 Gbit/s link | Ratio |
+|---|---|---|---|
+| Application logs (458 MB) | 112 MiB/s | **449 MiB/s** | 4.1:1 |
+| Sensor CSV (287 MB) | 111 MiB/s | **355 MiB/s** | 3.2:1 |
+| Random / media (300 MB) | 111 MiB/s | 111 MiB/s | 1.0:1 |
+| All three together | 112 MiB/s | **232 MiB/s** | 2.1:1 |
+
+**When to use it:** turn it on when the network, not the disks or the CPU,
+is the bottleneck and the data is compressible: text, logs, CSV/JSON, source
+code, database dumps, uncompressed images or scientific data. Leave it off
+on fast LANs (10 GbE and up), where it mostly adds CPU work. On a 2-core test
+machine with no bandwidth limit, `-c` lowered log throughput from about 710
+to 575 MiB/s. It never helps when a disk is the bottleneck, because the disks
+still read and write the full uncompressed data.
 
 ---
 
@@ -787,10 +846,11 @@ kernel TCP is more CPU-efficient, and on loopback it was about twice as fast
 as QUIC. **Use TCP by default and QUIC for long-distance or lossy links**,
 and measure on your own network.
 
-### 13.4 Building without QUIC
+### 13.4 Building without QUIC or compression
 
-QUIC support is a default Cargo feature. Its TLS library (aws-lc) needs a C
-compiler at build time; CMake isn't needed. For a pure-Rust, TCP-only build:
+QUIC and compression are default Cargo features (`quic` and `zstd`). Their C
+libraries (aws-lc and zstd) need a C compiler at build time; CMake isn't
+needed. For a pure-Rust, TCP-only build without compression:
 
 ```sh
 cargo build --release --no-default-features
@@ -843,6 +903,8 @@ rbcp keygen
 | `-r, --recursive` | off | Copy directories |
 | `-a, --resume` | off | Skip up-to-date files; resume partial ones |
 | `-e, --verify` | off | BLAKE3-verify transferred files on disk at both ends |
+| `-c, --compress` | off | Compress blocks with zstd (level 1); incompressible blocks are sent as-is |
+| `--compress-level N` | 1 | zstd level 1–19; implies `-c` |
 | `-p, --preserve` | off | Preserve permission bits (mtime is always kept) |
 | `--no-sync` | off | Skip the fsync at checkpoints; resume still survives kills and network failures, but not OS crashes or power loss |
 | `-L, --follow-links` | off | Follow symlinks instead of skipping them |
@@ -867,6 +929,7 @@ are binary (1M = 1,048,576 bytes), and decimals such as `1.5M` are allowed.
 | Long round trip **and** some loss | `-t quic` (BBR), plus the above |
 | 10 GbE+ LAN | TCP, `-s 4`…`8`, `-B 4M` |
 | Millions of small files | Defaults work; blocks are batched across files, so per-file cost is mostly the receiver's create and rename |
+| Link of a few Gbit/s or less, compressible data (logs, CSV, text) | `-c` |
 | Shared link | `-x` to cap total usage |
 | Firewall with few open ports | `--port-range 5000-5010` |
 
@@ -911,7 +974,9 @@ Add `-v` to either side for connection and session details.
 - **Links, ownership, ACLs, xattrs:** symlinks are skipped or followed but
   never recreated as links; ownership, ACLs and extended attributes aren't
   copied.
-- **No compression yet:** the data frame format has room for per-block zstd.
+- **Compression is per block:** each block is compressed on its own, without
+  a dictionary shared across blocks or files. Many tiny, similar files
+  therefore compress less well than they would in a single archive.
 - **QUIC CPU cost:** QUIC does its work in user space, so at 10 Gbit/s and
   above, many-stream TCP can still be faster on clean links.
 - **Up-to-date check uses size + mtime:** content-based delta transfer
@@ -941,4 +1006,8 @@ Add `-v` to either side for connection and session details.
 | SSH-mode idle exit | 120 s with no client | `main.rs` |
 | SSH-mode stdin-closed exit | 5 s grace | `main.rs` |
 | Part / state file suffixes | `.rbcp-part`, `.rbcp-state` | `transfer.rs` |
+| Compressed frame header | 17 bytes | `proto.rs` |
+| Default zstd level (`-c`) | 1 | `main.rs` |
+| Minimum saving to send compressed | 5% | `transfer.rs` |
+| Incompressible-file probing | after 2 misses, every 8th block | `transfer.rs` |
 | QUIC ALPN / exporter label | `rbcp/1` / `EXPORTER-rbcp-channel-binding-v1` | `quic.rs` |

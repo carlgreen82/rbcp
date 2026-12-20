@@ -3,6 +3,7 @@
 //! Every decrypted frame starts with a one-byte type:
 //! * `T_CTRL` – a JSON-encoded [`Msg`] (control connection only)
 //! * `T_DATA` – `[u32 file id][u64 offset][payload…]` (data connections)
+//! * `T_DATA_Z` – `[u32 file id][u64 offset][u32 raw length][zstd frame…]`
 //! * `T_END`  – sender has no more blocks for this data connection
 
 use crate::crypto::SecureConn;
@@ -13,7 +14,20 @@ pub const PROTO_VERSION: u32 = 1;
 pub const T_CTRL: u8 = 0;
 pub const T_DATA: u8 = 1;
 pub const T_END: u8 = 2;
+pub const T_DATA_Z: u8 = 3;
 pub const DATA_HDR: usize = 1 + 4 + 8;
+pub const DATA_Z_HDR: usize = 1 + 4 + 8 + 4;
+/// Feature names advertised in `Welcome`.
+pub const FEATURE_ZSTD: &str = "zstd";
+
+/// Features this build supports.
+pub fn local_features() -> Vec<String> {
+    let mut f = Vec::new();
+    if cfg!(feature = "zstd") {
+        f.push(FEATURE_ZSTD.to_string());
+    }
+    f
+}
 /// Manifest / plan messages are split into batches of this many entries.
 pub const BATCH: usize = 5000;
 
@@ -39,6 +53,9 @@ pub struct XferOpts {
     /// fsync partial files before recording progress (crash-safe resume).
     #[serde(default = "default_true")]
     pub sync: bool,
+    /// zstd level for data blocks; 0 = no compression.
+    #[serde(default)]
+    pub compress: i32,
 }
 
 fn default_true() -> bool {
@@ -87,7 +104,13 @@ pub struct FilePlan {
 pub enum Msg {
     OpenControl { version: u32 },
     OpenData { session: String, index: u32 },
-    Welcome { session: String, version: u32, software: String },
+    Welcome {
+        session: String,
+        version: u32,
+        software: String,
+        #[serde(default)]
+        features: Vec<String>,
+    },
     Request(Request),
     Ack,
     Manifest { entries: Vec<Entry>, more: bool },

@@ -156,6 +156,18 @@ try {
     $c = Invoke-Rbcp -q -k $keyFile $big "$url/../x"
     Check 'root escape rejected' ($c -ne 0)
 
+    # ------------------------------------------------------------ compression
+    $log = Join-Path $data 'app.log'
+    $line = "2026-12-05T10:00:00Z INFO [api] request completed in 12ms`n"
+    [System.IO.File]::WriteAllText($log, ($line * 400000))
+    $dst = Join-Path $T 'clocal'
+    $c = Invoke-Rbcp -q -c -r -e $data $dst
+    Check 'compressed local copy (mixed data)' (($c -eq 0) -and (Test-SameTree $data $dst))
+    $cpull = Join-Path $T 'cpull'
+    New-Item -ItemType Directory -Path $cpull | Out-Null
+    $c = Invoke-Rbcp -q -t quic -c -r -e -k $keyFile "$url/qdirect" "$cpull/"
+    Check 'compressed quic pull' (($c -eq 0) -and (Test-SameTree (Join-Path $remote 'qdirect') (Join-Path $cpull 'qdirect')))
+
     # ------------------------------------------------------------ interrupt + resume
     foreach ($transport in @('tcp', 'quic')) {
         $res = Join-Path $T "resume-$transport"

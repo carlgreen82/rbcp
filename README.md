@@ -16,7 +16,14 @@ Windows (one binary, no runtime dependencies) and adds what BBCP lacks:
 | Windows | ✘ | ✔ |
 | Standalone server mode (no SSH) | ✘ | ✔ `rbcp serve` with a pre-shared key |
 | Bandwidth limit | ✔ (`-x`) | ✔ (`-x`) |
+| On-the-fly compression | ✔ (`-c`, zlib) | ✔ (`-c`, zstd per block; incompressible data skipped) |
 | UDP transport for lossy / long-distance links | ✘ | ✔ QUIC with BBR (`-t quic`) |
+
+**Sites for many people:** `rbcpd` is a separate server that gives a site a
+web interface (drag-and-drop uploads), single sign-on (OpenID Connect) and
+permission-checked storage areas. People send big data to it with
+`rbcp login https://site` and `rbcp -r ./data https://site/projects/`.
+See **[the rbcpd guide](docs/rbcpd.md)**.
 
 For a detailed explanation of how rbcp works, with diagrams, see the
 **[technical guide](docs/rbcp-guide.md)**. Windows users: see its
@@ -32,7 +39,7 @@ required.
 cargo build --release
 # binary: target/release/rbcp   (rbcp.exe on Windows)
 
-# TCP-only build in pure Rust (no C compiler, smaller binary, no QUIC):
+# TCP-only build in pure Rust (no C compiler, smaller binary, no QUIC or compression):
 cargo build --release --no-default-features
 ```
 
@@ -73,6 +80,7 @@ Paths:
 
 * `[user@]host:path` — remote, reached over SSH (works with `~/.ssh/config` aliases)
 * `rbcp://host:port/path` — remote `rbcp serve` in standalone mode (use `//` for an absolute path)
+* `https://site/area/path` — an rbcpd site (sign in first with `rbcp login https://site`)
 * anything else — local (including `C:\…` on Windows)
 
 Examples:
@@ -82,9 +90,13 @@ rbcp bigfile.iso alice@server:/data/            # push one file
 rbcp -r -s 8 ./dataset server:/scratch/         # push a tree on 8 streams
 rbcp -r -a -e server:/data/run42 ./             # pull: resume and verify
 rbcp -x 200M huge.tar server:                   # limit to 200 MiB/s
+rbcp -r -c ./logs server:/archive/              # compress on the fly (text, logs, CSV)
 rbcp -S "ssh -p 2222 -i ~/.ssh/key" f server:   # custom ssh command
 rbcp -T /opt/rbcp/bin/rbcp f server:/tmp/       # rbcp is not on the remote PATH
 rbcp -r -s 16 /mnt/nfs/src /mnt/lustre/dst      # local parallel copy
+rbcp -r hostA:/data/x hostB:/data/y ./in/       # pull from several hosts into one folder
+rbcp login https://data.example.org             # sign in to an rbcpd site (browser, SSO)
+rbcp -r ./run42 https://data.example.org/projects/   # send to the site
 rbcp -t quic -s 8 data.tar far-host:/data/        # QUIC (UDP) with BBR
 ```
 
@@ -101,6 +113,8 @@ Main options (the letters match BBCP where there is a BBCP equivalent):
 | `-a, --resume` | skip finished files, continue partial ones |
 | `-e, --verify` | BLAKE3 checksum of each file on disk at both ends |
 | `-p, --preserve` | keep permission bits (mtimes are always kept) |
+| `-c, --compress` | compress blocks with zstd; helps on slower links with compressible data (logs, CSV, text) |
+| `--compress-level N` | zstd level 1–19 (default 1); implies `-c` |
 | `--no-sync` | skip the once-a-second fsync of partial files (resume still survives kills and network failures, but not power loss) |
 | `-L, --follow-links` | follow symlinks (they are skipped by default) |
 | `-x, --limit RATE` | bandwidth cap in bytes/s, e.g. `100M` |
@@ -236,6 +250,8 @@ How QUIC works in rbcp:
 ```sh
 cargo test                # unit tests (path sanitising, parsing)
 ./tests/e2e.ps1           # Windows (PowerShell) end-to-end tests
+./tests/site_e2e.sh       # rbcpd: sign-in (SSO + passwords), rbcp login,
+                          # tickets, permissions, browser uploads (42 checks)
 ./tests/e2e.sh            # end-to-end over TCP and QUIC: local, direct
                           # push/pull, wrong key, root escape, SSH push/pull
                           # (stand-in ssh), interrupt + resume, and QUIC
@@ -251,8 +267,8 @@ cargo test                # unit tests (path sanitising, parsing)
   ACLs and extended attributes are not copied.
 * QUIC uses more CPU per byte than kernel TCP; at 10 Gbit/s and above, TCP
   with many streams may still be faster on clean links.
-* No on-the-fly compression. Per-block `zstd` would be easy to add to the data
-  frame format.
+* Compression (`-c`) works per block, so many tiny similar files compress
+  less well than they would in one archive.
 * A failed run leaves `*.rbcp-part` / `*.rbcp-state` files so that `-a` can
   resume. Delete them if you don't plan to resume.
 

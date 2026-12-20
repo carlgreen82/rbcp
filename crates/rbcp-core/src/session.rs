@@ -1,9 +1,9 @@
 //! Connection setup: the server-side session router and the client side.
 
-use crate::crypto::{Key, SecureConn, random_bytes};
+use crate::crypto::{Key, SecureConn, TicketId, random_bytes};
 use crate::fsutil;
 use crate::proto::*;
-use crate::transfer::{self, Stats, Ui};
+use crate::transfer::{self, Stats, TransferHooks, Ui};
 use anyhow::{Context, Result, anyhow, bail};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::collections::HashMap;
@@ -31,9 +31,62 @@ fn tune(sock: &Socket, window: Option<usize>) {
 
 // ---------------------------------------------------------------- server
 
-pub struct ServerCfg {
-    pub key: Key,
+/// What one session's user may do. Every path a client asks for goes
+/// through `resolve` before anything is read or written.
+pub trait Authorizer: Send + Sync {
+    /// Map a path requested by the client to a local path, checking that the
+    /// session may perform `op` there (`Pull` = read, `Push` = write).
+    fn resolve(&self, op: Op, requested: &str) -> Result<PathBuf>;
+    /// Whether the client may make the server follow symbolic links (`-L`).
+    fn allow_follow_links(&self) -> bool {
+        true
+    }
+    /// Called once the request has been accepted. May return hooks that
+    /// observe the transfer (live progress, history).
+    fn start(&self, _req: &Request) -> Option<Arc<dyn TransferHooks>> {
+        None
+    }
+    /// Called when the session ends, successfully or not.
+    fn finished(&self, _req: &Request, _result: &Result<Stats>) {}
+}
+
+/// Single-key servers: every client has full access, optionally confined to
+/// one directory (`rbcp serve --root`).
+pub struct RootAuthorizer {
     pub root: Option<PathBuf>,
+}
+
+impl Authorizer for RootAuthorizer {
+    fn resolve(&self, _op: Op, requested: &str) -> Result<PathBuf> {
+        fsutil::resolve_path(self.root.as_deref(), requested)
+    }
+}
+
+/// A session key plus what its holder may do.
+#[derive(Clone)]
+pub struct Grant {
+    pub key: Key,
+    pub authz: Arc<dyn Authorizer>,
+}
+
+/// Per-session keys issued by a multi-user server (see `rbcpd`).
+pub trait TicketStore: Send + Sync {
+    /// The grant for a ticket, if it exists and hasn't expired.
+    fn lookup(&self, ticket: &TicketId) -> Option<Grant>;
+    /// Mark the ticket as used by a control connection. Returns false if it
+    /// already was: one ticket opens one session.
+    fn claim(&self, ticket: &TicketId) -> bool;
+}
+
+pub enum ServerAuth {
+    /// One pre-shared key (SSH bootstrap, `rbcp serve --listen`).
+    Static { key: Key, root: Option<PathBuf> },
+    /// Per-user tickets (rbcpd).
+    Tickets(Arc<dyn TicketStore>),
+}
+
+pub struct ServerCfg {
+    pub auth: ServerAuth,
     pub verbose: bool,
 }
 
@@ -64,7 +117,9 @@ pub fn bind(host: &str, ports: (u16, u16), window: Option<usize>) -> Result<TcpL
     Err(anyhow!("could not bind {host} on ports {}-{}: {:?}", ports.0, ports.1, last_err))
 }
 
-type Router = Arc<Mutex<HashMap<String, Sender<SecureConn>>>>;
+/// Open sessions by id: where to send their data connections, and the ticket
+/// (if any) those connections must present.
+type Router = Arc<Mutex<HashMap<String, (Sender<SecureConn>, Option<TicketId>)>>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Congestion {
@@ -161,7 +216,7 @@ fn tcp_accept_loop(listener: TcpListener, shared: Arc<Shared>) {
         thread::spawn(move || {
             let peer = stream.peer_addr().map(|a| a.to_string()).unwrap_or_default();
             let _ = stream.set_nodelay(true);
-            let conn = SecureConn::tcp_handshake(stream, &shared.cfg.key, false);
+            let conn = SecureConn::tcp_server(stream, &|t| resolve_key(&shared.cfg.auth, t));
             dispatch(conn, &peer, &shared);
         });
     }
@@ -181,15 +236,25 @@ fn quic_accept_loop(listener: crate::quic::QuicListener, shared: Arc<Shared>) {
         let shared = shared.clone();
         thread::spawn(move || {
             let peer = incoming.remote_address().to_string();
-            let conn = crate::quic::establish_server(incoming, &shared.cfg.key);
+            let conn = crate::quic::establish_server(incoming, &|t| resolve_key(&shared.cfg.auth, t));
             dispatch(conn, &peer, &shared);
         });
     }
 }
 
-fn dispatch(conn: Result<SecureConn>, peer: &str, shared: &Shared) {
+/// The key an incoming connection must prove it holds: the pre-shared key
+/// for single-key servers, or the ticket's key for multi-user servers.
+fn resolve_key(auth: &ServerAuth, ticket: Option<&TicketId>) -> Option<Key> {
+    match (auth, ticket) {
+        (ServerAuth::Static { key, .. }, None) => Some(*key),
+        (ServerAuth::Tickets(store), Some(t)) => store.lookup(t).map(|g| g.key),
+        _ => None,
+    }
+}
+
+fn dispatch(conn: Result<(SecureConn, Option<TicketId>)>, peer: &str, shared: &Shared) {
     let cfg = &shared.cfg;
-    match conn.and_then(|c| handle_conn(c, shared)) {
+    match conn.and_then(|(c, ticket)| handle_conn(c, ticket, shared)) {
         Ok(ConnOutcome::Data) | Ok(ConnOutcome::Ignored) => {}
         Ok(ConnOutcome::Session(res)) => {
             if let Err(e) = &res {
@@ -218,12 +283,24 @@ enum ConnOutcome {
     Ignored,
 }
 
-fn handle_conn(mut conn: SecureConn, shared: &Shared) -> Result<ConnOutcome> {
+fn handle_conn(mut conn: SecureConn, ticket: Option<TicketId>, shared: &Shared) -> Result<ConnOutcome> {
     let cfg = &shared.cfg;
     let first = recv_msg(&mut conn)?; // over TCP this authenticates the peer
     conn.established()?;
     match first {
         Msg::OpenControl { version } => {
+            let authz: Arc<dyn Authorizer> = match (&cfg.auth, &ticket) {
+                (ServerAuth::Static { root, .. }, None) => Arc::new(RootAuthorizer { root: root.clone() }),
+                (ServerAuth::Tickets(store), Some(t)) => {
+                    let grant = store.lookup(t).ok_or_else(|| anyhow!("ticket expired"))?;
+                    if !store.claim(t) {
+                        send_msg(&mut conn, &Msg::Error { message: "this ticket has already been used".into() })?;
+                        return Ok(ConnOutcome::Ignored);
+                    }
+                    grant.authz
+                }
+                _ => bail!("authentication mode mismatch"),
+            };
             if shared.once && shared.started.swap(true, Ordering::SeqCst) {
                 send_msg(&mut conn, &Msg::Error { message: "server is busy with another session".into() })?;
                 return Ok(ConnOutcome::Ignored);
@@ -238,11 +315,11 @@ fn handle_conn(mut conn: SecureConn, shared: &Shared) -> Result<ConnOutcome> {
             SESSION_STARTED.store(true, Ordering::SeqCst);
             let id = hex::encode(random_bytes::<16>());
             let (tx, rx) = mpsc::channel();
-            shared.router.lock().unwrap().insert(id.clone(), tx);
+            shared.router.lock().unwrap().insert(id.clone(), (tx, ticket));
             if cfg.verbose {
                 eprintln!("rbcp-server: session {} from {}", &id[..8], conn.peer());
             }
-            let res = run_session(&mut conn, &id, rx, cfg);
+            let res = run_session(&mut conn, &id, rx, authz.as_ref(), cfg.verbose);
             shared.router.lock().unwrap().remove(&id);
             if let Err(e) = &res
                 && !format!("{e}").starts_with("remote:")
@@ -253,12 +330,14 @@ fn handle_conn(mut conn: SecureConn, shared: &Shared) -> Result<ConnOutcome> {
             Ok(ConnOutcome::Session(res))
         }
         Msg::OpenData { session, .. } => {
-            let tx = shared.router.lock().unwrap().get(&session).cloned();
-            match tx {
-                Some(tx) => {
+            let entry = shared.router.lock().unwrap().get(&session).cloned();
+            match entry {
+                // A data connection must use the same ticket as its session.
+                Some((tx, t)) if t == ticket => {
                     let _ = tx.send(conn);
                     Ok(ConnOutcome::Data)
                 }
+                Some(_) => bail!("data connection with the wrong ticket"),
                 None => bail!("data connection for unknown session"),
             }
         }
@@ -273,30 +352,66 @@ fn validate_opts(o: &XferOpts) -> Result<()> {
     if o.block_size < MIN_BLOCK || o.block_size > MAX_BLOCK {
         bail!("block size must be between 4K and 32M");
     }
+    if o.compress < 0 || o.compress > 19 {
+        bail!("compression level must be between 1 and 19");
+    }
+    if o.compress > 0 && !cfg!(feature = "zstd") {
+        bail!("this rbcp server was built without compression support");
+    }
     Ok(())
 }
 
-fn run_session(ctrl: &mut SecureConn, id: &str, rx: Receiver<SecureConn>, cfg: &ServerCfg) -> Result<()> {
-    send_msg(ctrl, &Msg::Welcome { session: id.into(), version: PROTO_VERSION, software: crate::VERSION.into() })?;
-    let req = match recv_msg(ctrl)? {
+fn run_session(
+    ctrl: &mut SecureConn,
+    id: &str,
+    rx: Receiver<SecureConn>,
+    authz: &dyn Authorizer,
+    verbose: bool,
+) -> Result<()> {
+    send_msg(ctrl, &Msg::Welcome {
+        session: id.into(),
+        version: PROTO_VERSION,
+        software: crate::VERSION.into(),
+        features: local_features(),
+    })?;
+    let mut req = match recv_msg(ctrl)? {
         Msg::Request(r) => r,
         other => bail!("expected request, got {other:?}"),
     };
+    if !authz.allow_follow_links() {
+        req.opts.follow_links = false;
+    }
+    let result = serve_request(ctrl, &req, rx, authz, verbose);
+    authz.finished(&req, &result);
+    let stats = result?;
+    if verbose {
+        eprintln!("rbcp-server: {} files, {} bytes", stats.files, stats.bytes);
+    }
+    Ok(())
+}
+
+fn serve_request(
+    ctrl: &mut SecureConn,
+    req: &Request,
+    rx: Receiver<SecureConn>,
+    authz: &dyn Authorizer,
+    verbose: bool,
+) -> Result<Stats> {
     validate_opts(&req.opts)?;
-    let root = cfg.root.as_deref();
-    // Resolve paths before acknowledging so bad paths are reported up front.
+    // Resolve and authorise paths before acknowledging, so problems are
+    // reported up front.
     let (sources, dest) = match req.op {
         Op::Pull => {
             if req.sources.is_empty() {
                 bail!("no source paths given");
             }
-            let s = req.sources.iter().map(|p| fsutil::resolve_path(root, p)).collect::<Result<Vec<_>>>()?;
+            let s = req.sources.iter().map(|p| authz.resolve(Op::Pull, p)).collect::<Result<Vec<_>>>()?;
             for p in &s {
                 std::fs::metadata(p).with_context(|| format!("cannot access {}", p.display()))?;
             }
             (s, PathBuf::new())
         }
-        Op::Push => (Vec::new(), fsutil::resolve_path(root, &req.dest)?),
+        Op::Push => (Vec::new(), authz.resolve(Op::Push, &req.dest)?),
     };
     send_msg(ctrl, &Msg::Ack)?;
 
@@ -307,15 +422,11 @@ fn run_session(ctrl: &mut SecureConn, id: &str, rx: Receiver<SecureConn>, cfg: &
                 .map_err(|_| anyhow!("timed out waiting for data connections (firewall blocking the port?)"))?,
         );
     }
-    let ui = Ui { progress: false, verbose: cfg.verbose };
-    let stats = match req.op {
-        Op::Pull => transfer::run_sender(ctrl, data, &sources, &req.opts, &ui)?,
-        Op::Push => transfer::run_receiver(ctrl, data, &dest, req.dest_is_dir, &req.opts, &ui)?,
-    };
-    if cfg.verbose {
-        eprintln!("rbcp-server: {} files, {} bytes", stats.files, stats.bytes);
+    let ui = Ui { progress: false, verbose, hooks: authz.start(req) };
+    match req.op {
+        Op::Pull => transfer::run_sender(ctrl, data, &sources, &req.opts, &ui),
+        Op::Push => transfer::run_receiver(ctrl, data, &dest, req.dest_is_dir, &req.opts, &ui),
     }
-    Ok(())
 }
 
 // ---------------------------------------------------------------- client
@@ -350,29 +461,44 @@ pub enum LocalRole {
     Receive { dest: PathBuf, dest_is_dir: bool },
 }
 
-fn open_conn(t: Transport, addr: &str, key: &Key, window: Option<usize>) -> Result<SecureConn> {
-    match t {
-        Transport::Tcp => SecureConn::tcp_handshake(connect(addr, window)?, key, true),
-        #[cfg(feature = "quic")]
-        Transport::Quic(o) => crate::quic::connect(addr, key, &o),
-    }
-}
-
-pub fn run_client(
+fn open_conn(
     t: Transport,
     addr: &str,
     key: &Key,
+    ticket: Option<&TicketId>,
     window: Option<usize>,
-    req: Request,
-    role: LocalRole,
-    ui: &Ui,
-) -> Result<Stats> {
-    let mut ctrl = open_conn(t, addr, key, window)?;
+) -> Result<SecureConn> {
+    match t {
+        Transport::Tcp => SecureConn::tcp_client(connect(addr, window)?, key, ticket),
+        #[cfg(feature = "quic")]
+        Transport::Quic(o) => crate::quic::connect(addr, key, ticket, &o),
+    }
+}
+
+/// Where and how a client connects.
+#[derive(Clone)]
+pub struct Target {
+    pub transport: Transport,
+    /// `host:port` of the server's data listener.
+    pub addr: String,
+    pub key: Key,
+    /// Set when connecting to a multi-user server (rbcpd).
+    pub ticket: Option<TicketId>,
+    pub window: Option<usize>,
+}
+
+pub fn run_client(target: &Target, mut req: Request, role: LocalRole, ui: &Ui) -> Result<Stats> {
+    let (t, addr, key, ticket, window) = (target.transport, target.addr.as_str(), &target.key, target.ticket, target.window);
+    let mut ctrl = open_conn(t, addr, key, ticket.as_ref(), window)?;
     send_msg(&mut ctrl, &Msg::OpenControl { version: PROTO_VERSION })?;
     let session = match recv_msg(&mut ctrl).context("server rejected the session (wrong key?)")? {
-        Msg::Welcome { session, version, software } => {
+        Msg::Welcome { session, version, software, features } => {
             if ui.verbose {
-                eprintln!("rbcp: connected to {addr} (rbcp {software}, protocol {version})");
+                eprintln!("rbcp: connected to {addr} (rbcp {software}, protocol {version}, features {features:?})");
+            }
+            if req.opts.compress > 0 && !features.iter().any(|f| f == FEATURE_ZSTD) {
+                eprintln!("rbcp: warning: the remote rbcp doesn't support compression; sending uncompressed");
+                req.opts.compress = 0;
             }
             session
         }
@@ -391,7 +517,7 @@ pub fn run_client(
         .map(|i| {
             let (addr, key, session) = (addr.to_string(), *key, session.clone());
             thread::spawn(move || -> Result<SecureConn> {
-                let mut c = open_conn(t, &addr, &key, window)?;
+                let mut c = open_conn(t, &addr, &key, ticket.as_ref(), window)?;
                 send_msg(&mut c, &Msg::OpenData { session, index: i })?;
                 c.established()?;
                 Ok(c)

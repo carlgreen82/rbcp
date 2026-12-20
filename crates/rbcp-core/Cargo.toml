@@ -1,0 +1,30 @@
+[package]
+name = "rbcp-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Transfer engine shared by the rbcp client and the rbcpd server"
+
+[dependencies]
+anyhow.workspace = true
+blake3 = "1.8.9"
+chacha20poly1305 = "0.11.0"
+clap.workspace = true
+filetime = "0.2.30"
+getrandom = "0.4.3"
+hex.workspace = true
+indicatif = "0.18.6"
+quinn = { optional = true, version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
+rcgen = { version = "0.14.11", optional = true, default-features = false, features = ["crypto", "aws_lc_rs"] }
+rustls = { optional = true, version = "0.23.48", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
+serde.workspace = true
+serde_json.workspace = true
+socket2 = "0.6.5"
+tokio = { workspace = true, optional = true }
+walkdir = "2.5.1"
+zstd = { version = "0.14.5", optional = true }
+
+[features]
+default = ["quic", "zstd"]
+quic = ["dep:quinn", "dep:rustls", "dep:rcgen", "dep:tokio"]
+zstd = ["dep:zstd"]

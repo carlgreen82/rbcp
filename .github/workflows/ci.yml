@@ -1,0 +1,46 @@
+name: build
+on: [push, pull_request]
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest,  target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-latest,   target: aarch64-apple-darwin }
+          - { os: macos-13,       target: x86_64-apple-darwin }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "${{ matrix.target }}" }
+      - run: cargo test --release --target ${{ matrix.target }}
+      - run: cargo build --release --target ${{ matrix.target }}
+      - name: smoke test (local parallel copy with verify, TCP and QUIC)
+        shell: bash
+        run: |
+          B=target/${{ matrix.target }}/release/rbcp
+          mkdir -p smoke/src/sub && head -c 20000000 /dev/urandom > smoke/src/big.bin && echo hi > smoke/src/sub/a.txt
+          $B -r -e -s 8 smoke/src smoke/dst
+          cmp smoke/src/big.bin smoke/dst/big.bin && cmp smoke/src/sub/a.txt smoke/dst/sub/a.txt
+          $B -t quic -r -e -s 8 smoke/src smoke/dstq
+          cmp smoke/src/big.bin smoke/dstq/big.bin && cmp smoke/src/sub/a.txt smoke/dstq/sub/a.txt
+      - name: end-to-end tests (PowerShell; runs on every OS)
+        shell: pwsh
+        run: ./tests/e2e.ps1 -Bin target/${{ matrix.target }}/release/rbcp
+      - name: site server tests (rbcpd, sign-in, tickets)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          pip install --quiet pyjwt cryptography
+          tests/site_e2e.sh target/${{ matrix.target }}/release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rbcp-${{ matrix.target }}
+          path: |
+            target/${{ matrix.target }}/release/rbcp
+            target/${{ matrix.target }}/release/rbcp.exe
+            target/${{ matrix.target }}/release/rbcpd
+            target/${{ matrix.target }}/release/rbcpd.exe
