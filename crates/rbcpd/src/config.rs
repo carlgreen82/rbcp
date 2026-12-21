@@ -247,7 +247,9 @@ mod tests {
 
     #[test]
     fn example_parses() {
-        let cfg: Config = toml::from_str(EXAMPLE).unwrap();
+        // The example uses Unix paths, which aren't absolute on Windows.
+        let example = if cfg!(windows) { EXAMPLE.replace("path = \"/", "path = \"C:/") } else { EXAMPLE.to_string() };
+        let cfg: Config = toml::from_str(&example).unwrap();
         cfg.validate().unwrap();
         assert_eq!(cfg.areas.len(), 2);
         assert_eq!(cfg.data_host(), "site-a.example.org");

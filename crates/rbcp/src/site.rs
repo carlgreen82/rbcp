@@ -239,13 +239,20 @@ impl Client {
             .with_no_client_auth();
         let name = ServerName::try_from(self.url.host.clone()).map_err(|e| anyhow!("bad host name {}: {e}", self.url.host))?;
         let conn = rustls::ClientConnection::new(Arc::new(config), name)?;
-        let addr = (self.url.host.as_str(), self.url.port)
+        let addrs: Vec<_> = (self.url.host.as_str(), self.url.port)
             .to_socket_addrs()
             .with_context(|| format!("cannot resolve {}", self.url.host))?
-            .next()
-            .ok_or_else(|| anyhow!("cannot resolve {}", self.url.host))?;
-        let sock = TcpStream::connect_timeout(&addr, Duration::from_secs(15))
-            .with_context(|| format!("cannot connect to {}", self.url.origin))?;
+            .collect();
+        // Try every address: "localhost" may be ::1 and 127.0.0.1, and the
+        // site may listen on only one of them.
+        let mut sock = Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no addresses"));
+        for a in &addrs {
+            sock = TcpStream::connect_timeout(a, Duration::from_secs(15));
+            if sock.is_ok() {
+                break;
+            }
+        }
+        let sock = sock.with_context(|| format!("cannot connect to {}", self.url.origin))?;
         sock.set_read_timeout(Some(Duration::from_secs(60)))?;
         sock.set_write_timeout(Some(Duration::from_secs(60)))?;
         let mut tls = rustls::StreamOwned::new(conn, sock);
