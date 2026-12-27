@@ -258,11 +258,24 @@ impl ServerCertVerifier for ChannelBoundVerifier {
 }
 
 pub fn connect(addr: &str, key: &Key, ticket: Option<&TicketId>, o: &QuicOpts) -> Result<SecureConn> {
-    let target: SocketAddr = addr
-        .to_socket_addrs()
-        .with_context(|| format!("cannot resolve {addr}"))?
-        .next()
-        .ok_or_else(|| anyhow!("no address for {addr}"))?;
+    let targets: Vec<SocketAddr> = addr.to_socket_addrs().with_context(|| format!("cannot resolve {addr}"))?.collect();
+    if targets.is_empty() {
+        bail!("no address for {addr}");
+    }
+    // A name like "localhost" can resolve to both ::1 and 127.0.0.1 while the
+    // server listens on only one of them: try each address in turn. A failed
+    // attempt never reaches the server, so a one-time ticket is not used up.
+    let mut last = None;
+    for target in targets {
+        match connect_to(target, addr, key, ticket, o) {
+            Ok(c) => return Ok(c),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap())
+}
+
+fn connect_to(target: SocketAddr, addr: &str, key: &Key, ticket: Option<&TicketId>, o: &QuicOpts) -> Result<SecureConn> {
     let p = provider();
     let mut tls = rustls::ClientConfig::builder_with_provider(p.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])?
